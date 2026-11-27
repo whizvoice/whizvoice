@@ -43,6 +43,7 @@ async def agent_whatsapp_select_chat(chat_name: str, user_id: str = None, websoc
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 10.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_whatsapp_select_chat",
@@ -51,6 +52,7 @@ async def agent_whatsapp_select_chat(chat_name: str, user_id: str = None, websoc
                 "chat_name": chat_name
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -76,7 +78,7 @@ async def agent_whatsapp_select_chat(chat_name: str, user_id: str = None, websoc
                 # Wait for tool result with timeout (10 seconds for accessibility operations)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=10.0
+                    timeout=timeout
                 )
 
                 logger.info(f"WhatsApp chat selection result for {tool_request_id}: {result}")
@@ -153,12 +155,15 @@ async def agent_whatsapp_draft_message(message: str, chat_name: str, user_id: st
         if chat_name is not None:
             params["chat_name"] = chat_name
 
+        # Longer budget if chat_name provided (may need to navigate first)
+        timeout = 25.0 if chat_name else 5.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_whatsapp_draft_message",
             "request_id": tool_request_id,
             "params": params,
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -181,9 +186,6 @@ async def agent_whatsapp_draft_message(message: str, chat_name: str, user_id: st
             logger.info(f"Waiting for WhatsApp message draft result from Android device (request_id: {tool_request_id})")
 
             try:
-                # Wait for tool result with timeout
-                # Use longer timeout if chat_name provided (may need to navigate first)
-                timeout = 25.0 if chat_name else 5.0
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
                     timeout=timeout
@@ -246,6 +248,7 @@ async def agent_whatsapp_send_message(message: str, user_id: str = None, websock
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 8.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_whatsapp_send_message",
@@ -254,6 +257,7 @@ async def agent_whatsapp_send_message(message: str, user_id: str = None, websock
                 "message": message
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -279,7 +283,7 @@ async def agent_whatsapp_send_message(message: str, user_id: str = None, websock
                 # Wait for tool result with timeout
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=8.0
+                    timeout=timeout
                 )
 
                 logger.info(f"WhatsApp message send result for {tool_request_id}: {result}")
@@ -340,6 +344,7 @@ async def agent_sms_select_chat(contact_name: str, user_id: str = None, websocke
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 10.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_sms_select_chat",
@@ -348,6 +353,7 @@ async def agent_sms_select_chat(contact_name: str, user_id: str = None, websocke
                 "contact_name": contact_name
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -373,7 +379,7 @@ async def agent_sms_select_chat(contact_name: str, user_id: str = None, websocke
                 # Wait for tool result with timeout (10 seconds for accessibility operations)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=10.0
+                    timeout=timeout
                 )
 
                 logger.info(f"SMS chat selection result for {tool_request_id}: {result}")
@@ -445,12 +451,15 @@ async def agent_sms_draft_message(message: str, contact_name: str, user_id: str 
         if contact_name:
             params["contact_name"] = contact_name
 
+        # Longer budget if contact_name provided (may need to navigate first)
+        timeout = 25.0 if contact_name else 5.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_sms_draft_message",
             "request_id": tool_request_id,
             "params": params,
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -473,9 +482,6 @@ async def agent_sms_draft_message(message: str, contact_name: str, user_id: str 
             logger.info(f"Waiting for SMS draft message result from Android device (request_id: {tool_request_id})")
 
             try:
-                # Wait for tool result with timeout
-                # Use longer timeout if contact_name provided (may need to navigate first)
-                timeout = 25.0 if contact_name else 5.0
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
                     timeout=timeout
@@ -537,6 +543,7 @@ async def agent_sms_send_message(message: str, user_id: str = None, websocket = 
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 8.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_sms_send_message",
@@ -545,6 +552,7 @@ async def agent_sms_send_message(message: str, user_id: str = None, websocket = 
                 "message": message
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -570,7 +578,7 @@ async def agent_sms_send_message(message: str, user_id: str = None, websocket = 
                 # Wait for tool result with timeout (8 seconds for send operation)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=8.0
+                    timeout=timeout
                 )
 
                 logger.info(f"SMS send message result for {tool_request_id}: {result}")
@@ -617,12 +625,14 @@ async def agent_dismiss_draft(user_id: str = None, websocket = None,
         tool_request_id = f"tool_{uuid.uuid4().hex[:8]}"
 
         if websocket:
+            timeout = 5.0
             tool_execution_message = {
                 "type": "tool_execution",
                 "tool": "agent_dismiss_draft",
                 "request_id": tool_request_id,
                 "params": {},
                 "conversation_id": conversation_id,
+                "budget_ms": int(timeout * 1000),
                 **tool_payload_chat_ids(conversation_id),
             }
 
@@ -645,7 +655,7 @@ async def agent_dismiss_draft(user_id: str = None, websocket = None,
                 try:
                     result = await tool_result_handler.wait_for_tool_result(
                         request_id=tool_request_id,
-                        timeout=5.0
+                        timeout=timeout
                     )
                     logger.info(f"Dismiss draft result for {tool_request_id}: {result}")
                     return result

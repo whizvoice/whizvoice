@@ -103,12 +103,14 @@ async def agent_play_youtube_music(query: str, content_type: Optional[str] = Non
         params: Dict[str, Any] = {"query": query}
         if content_type:
             params["content_type"] = content_type
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_play_youtube_music",
             "request_id": tool_request_id,
             "params": params,
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -134,7 +136,7 @@ async def agent_play_youtube_music(query: str, content_type: Optional[str] = Non
                 # Wait for tool result with timeout (15 seconds for searching and playing)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=15.0
+                    timeout=timeout
                 )
 
                 logger.info(f"YouTube Music play result for {tool_request_id}: {result}")
@@ -192,6 +194,7 @@ async def agent_queue_youtube_music(query: str, user_id: str = None, websocket =
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_queue_youtube_music",
@@ -200,6 +203,7 @@ async def agent_queue_youtube_music(query: str, user_id: str = None, websocket =
                 "query": query
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -225,7 +229,7 @@ async def agent_queue_youtube_music(query: str, user_id: str = None, websocket =
                 # Wait for tool result with timeout (15 seconds for searching and queueing)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=15.0
+                    timeout=timeout
                 )
 
                 logger.info(f"YouTube Music queue result for {tool_request_id}: {result}")
@@ -282,6 +286,7 @@ async def agent_play_next_youtube_music(query: str, user_id: str = None, websock
                 "success": False
             }
 
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_play_next_youtube_music",
@@ -290,6 +295,7 @@ async def agent_play_next_youtube_music(query: str, user_id: str = None, websock
                 "query": query
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -312,7 +318,7 @@ async def agent_play_next_youtube_music(query: str, user_id: str = None, websock
             try:
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=15.0
+                    timeout=timeout
                 )
 
                 logger.info(f"YouTube Music play-next result for {tool_request_id}: {result}")
@@ -368,12 +374,14 @@ async def agent_pause_youtube_music(user_id: str = None, websocket = None,
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 5.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_pause_youtube_music",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -399,7 +407,7 @@ async def agent_pause_youtube_music(user_id: str = None, websocket = None,
                 # Wait for tool result with timeout (5 seconds should be enough for pause)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=5.0
+                    timeout=timeout
                 )
 
                 logger.info(f"YouTube Music pause result for {tool_request_id}: {result}")

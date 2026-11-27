@@ -57,6 +57,7 @@ async def agent_launch_app(app_name: str, user_id: str = None, websocket = None,
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 5.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_launch_app",
@@ -65,6 +66,7 @@ async def agent_launch_app(app_name: str, user_id: str = None, websocket = None,
                 "app_name": app_name
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -90,7 +92,7 @@ async def agent_launch_app(app_name: str, user_id: str = None, websocket = None,
                 # Wait for tool result with timeout (5 seconds for faster response)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=5.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Tool execution result for {tool_request_id}: {result}")
@@ -158,12 +160,14 @@ async def agent_disable_continuous_listening(user_id: str = None, websocket = No
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 3.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_disable_continuous_listening",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -189,7 +193,7 @@ async def agent_disable_continuous_listening(user_id: str = None, websocket = No
                 # Wait for tool result with timeout
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=3.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Disable continuous listening result for {tool_request_id}: {result}")
@@ -258,6 +262,7 @@ async def agent_set_tts_enabled(enabled: bool, user_id: str = None, websocket = 
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 3.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_set_tts_enabled",
@@ -266,6 +271,7 @@ async def agent_set_tts_enabled(enabled: bool, user_id: str = None, websocket = 
                 "enabled": enabled
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -291,7 +297,7 @@ async def agent_set_tts_enabled(enabled: bool, user_id: str = None, websocket = 
                 # Wait for tool result with timeout
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=3.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Set TTS enabled result for {tool_request_id}: {result}")
@@ -374,12 +380,14 @@ async def agent_close_app(user_id: str = None, websocket = None,
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 5.0  # fire-and-forget: the server does not wait, this is the device's own budget
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_close_app",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -438,12 +446,14 @@ async def agent_open_app(user_id: str = None, websocket = None,
                 "success": False
             }
 
+        timeout = 5.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_open_app",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -467,7 +477,7 @@ async def agent_open_app(user_id: str = None, websocket = None,
             try:
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=5.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Open app result for {tool_request_id}: {result}")
@@ -523,6 +533,7 @@ async def agent_close_other_app(app_name: str, user_id: str = None, websocket = 
                 "success": False
             }
 
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_close_other_app",
@@ -531,6 +542,7 @@ async def agent_close_other_app(app_name: str, user_id: str = None, websocket = 
                 "app_name": app_name
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -552,7 +564,7 @@ async def agent_close_other_app(app_name: str, user_id: str = None, websocket = 
             try:
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=15.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Close other app result for {tool_request_id}: {result}")
@@ -619,6 +631,7 @@ async def agent_log_health_data(data_type: str, value: float, date: str = None, 
                 "success": False
             }
 
+        timeout = 30.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_log_health_data",
@@ -631,6 +644,7 @@ async def agent_log_health_data(data_type: str, value: float, date: str = None, 
                 **({"date": date} if date else {}),
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -652,7 +666,7 @@ async def agent_log_health_data(data_type: str, value: float, date: str = None, 
             try:
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=30.0
+                    timeout=timeout
                 )
 
                 logger.info(f"agent_log_health_data result for {tool_request_id}: {result}")
@@ -701,12 +715,14 @@ async def agent_open_health_app_settings(user_id: str = None,
         if not websocket:
             return {"error": "No connection to device available", "success": False}
 
+        timeout = 70.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_open_health_app_settings",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
@@ -720,7 +736,7 @@ async def agent_open_health_app_settings(user_id: str = None,
         if tool_result_handler:
             try:
                 result = await tool_result_handler.wait_for_tool_result(
-                    request_id=tool_request_id, timeout=70.0
+                    request_id=tool_request_id, timeout=timeout
                 )
                 logger.info(f"agent_open_health_app_settings result for {tool_request_id}: {result}")
                 return result
@@ -754,6 +770,7 @@ async def _send_tool_and_wait(tool_name: str, params: dict, user_id, websocket,
         "request_id": tool_request_id,
         "params": params,
         "conversation_id": conversation_id,
+        "budget_ms": int(timeout * 1000),
         **tool_payload_chat_ids(conversation_id),
     }
 
