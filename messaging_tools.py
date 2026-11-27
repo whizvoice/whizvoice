@@ -9,6 +9,7 @@ import asyncio
 from typing import Optional, Dict, Any
 
 from tool_payload_ids import tool_payload_chat_ids
+from device_send import send_tool_to_device
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -57,18 +58,16 @@ async def agent_whatsapp_select_chat(chat_name: str, user_id: str = None, websoc
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending WhatsApp select chat message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_whatsapp_select_chat command for '{chat_name}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending WhatsApp select chat message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_whatsapp_select_chat")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_whatsapp_select_chat command for '{chat_name}'")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -168,18 +167,16 @@ async def agent_whatsapp_draft_message(message: str, chat_name: str, user_id: st
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending WhatsApp draft message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_whatsapp_draft_message command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending WhatsApp draft message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_whatsapp_draft_message")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_whatsapp_draft_message command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -262,18 +259,16 @@ async def agent_whatsapp_send_message(message: str, user_id: str = None, websock
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending WhatsApp send message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_whatsapp_send_message command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending WhatsApp send message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_whatsapp_send_message")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_whatsapp_send_message command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -358,18 +353,16 @@ async def agent_sms_select_chat(contact_name: str, user_id: str = None, websocke
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending SMS select chat message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_sms_select_chat command for '{contact_name}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending SMS select chat message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_sms_select_chat")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_sms_select_chat command for '{contact_name}'")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -464,18 +457,16 @@ async def agent_sms_draft_message(message: str, contact_name: str, user_id: str 
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending SMS draft message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_sms_draft_message command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending SMS draft message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_sms_draft_message")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_sms_draft_message command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -557,18 +548,16 @@ async def agent_sms_send_message(message: str, user_id: str = None, websocket = 
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending SMS send message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_sms_send_message command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending SMS send message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_sms_send_message")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_sms_send_message command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -639,17 +628,15 @@ async def agent_dismiss_draft(user_id: str = None, websocket = None,
             if tool_result_handler:
                 tool_result_handler.register_pending_tool(tool_request_id, "agent_dismiss_draft")
 
-            try:
-                message_json = json.dumps(tool_execution_message)
-                logger.debug(f"Sending dismiss draft command to Android: {tool_execution_message}")
-                await websocket.send_text(message_json)
-                logger.info(f"Successfully sent agent_dismiss_draft command")
-            except Exception as e:
-                logger.error(f"Failed to send WebSocket message: {str(e)}")
+            logger.debug(f"Sending dismiss draft command to Android: {tool_execution_message}")
+            send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_dismiss_draft")
+            if send_error:
+                logger.error(f"Failed to send WebSocket message: {send_error}")
                 return {
-                    "error": f"Failed to send dismiss command to device: {str(e)}",
+                    "error": f"Failed to send dismiss command to device: {send_error}",
                     "success": False
                 }
+            logger.info(f"Successfully sent agent_dismiss_draft command")
 
             if tool_result_handler:
                 try:
