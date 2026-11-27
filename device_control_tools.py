@@ -11,6 +11,7 @@ import uuid
 from typing import Optional
 
 from tool_payload_ids import tool_payload_chat_ids
+from device_send import send_tool_to_device
 
 logger = logging.getLogger(__name__)
 
@@ -39,12 +40,11 @@ async def _send_device_tool(tool_name: str, params: dict, user_id: str = None,
         **tool_payload_chat_ids(conversation_id),
     }
 
-    try:
-        await websocket.send_text(json.dumps(tool_execution_message))
-        logger.info(f"Successfully sent {tool_name} command")
-    except Exception as e:
-        logger.error(f"Failed to send WebSocket message for {tool_name}: {e}")
-        return {"status": "error", "error": f"Failed to send command to device: {e}", "success": False}
+    send_error = await send_tool_to_device(websocket, tool_execution_message, tool_name)
+    if send_error:
+        logger.error(f"Failed to send WebSocket message for {tool_name}: {send_error}")
+        return {"status": "error", "error": f"Failed to send command to device: {send_error}", "success": False}
+    logger.info(f"Successfully sent {tool_name} command")
 
     if tool_result_handler:
         try:
