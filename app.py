@@ -577,7 +577,41 @@ class _SafetyNetSkip(Exception):
     pass
 
 
-async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool = None, conversation_id: Optional[int] = None, with_tools: bool = True, user_id: str = None):
+def wrap_in_flight_sibling_text(text: str) -> str:
+    """How a sibling request's still-unanswered user message is shown to a continuing request."""
+    return (f"[The user also said: '{text}'. A separate response is already handling this. "
+            f"Do not answer it here.]")
+
+
+def _mark_in_flight_sibling_messages(raw_messages, request_id: str, active_requests) -> list:
+    """Strip Redis metadata and wrap user text written by sibling requests that are still running.
+
+    Requests on one conversation share its context. When THIS request continues after a tool
+    result it re-reads that context and finds any sibling's user message in it; left bare, the
+    model answers the sibling's question itself and drops its own task (bug 1533: the weight
+    turn picked a color and never confirmed the weight). A sibling that has already finished
+    is plain history (its answer is in the list) and is left alone. Only text is wrapped;
+    tool_result rows are never the model's to answer.
+    """
+    out = []
+    for msg in raw_messages:
+        rid = msg.get('_request_id')
+        clean = {k: v for k, v in msg.items() if k not in ('_timestamp', '_request_id', '_cancelled')}
+        if (msg.get('role') == 'user' and rid and rid != request_id and rid in active_requests):
+            content = clean.get('content')
+            if isinstance(content, str):
+                clean['content'] = wrap_in_flight_sibling_text(content)
+            elif isinstance(content, list):
+                clean['content'] = [
+                    {**b, 'text': wrap_in_flight_sibling_text(b['text'])}
+                    if isinstance(b, dict) and b.get('type') == 'text' else b
+                    for b in content
+                ]
+        out.append(clean)
+    return out
+
+
+async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool = None, conversation_id: Optional[int] = None, with_tools: bool = True, user_id: str = None, request_id: Optional[str] = None):
     """
     Standard method to call Claude API with consistent parameters.
 
@@ -589,10 +623,17 @@ async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool 
 
     conversation_id: Optional - if provided, will reload context from DB if empty
     with_tools: Whether to include tools in the request (default True)
+    request_id: Pass on a continuation call (after a tool result) so user messages owned by
+                sibling requests that are still in flight are marked as theirs to answer.
     """
     # Get messages from session (without internal metadata fields like _timestamp)
     # This returns new dicts, so we don't mutate the original messages in Redis
-    messages = await get_chat_messages_for_claude(session_id)
+    if request_id:
+        raw_messages = await get_chat_messages(session_id)
+        active_requests = await get_active_requests(session_id)
+        messages = _mark_in_flight_sibling_messages(raw_messages, request_id, active_requests)
+    else:
+        messages = await get_chat_messages_for_claude(session_id)
 
     # SAFETY NET: If context is empty but we have a conversation_id, try to load from database
     # This handles edge cases where Redis session might have been cleared unexpectedly
@@ -764,7 +805,10 @@ async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool 
     # message (a valid server-tool resume shape); don't append a user filler over it.
     if (messages and messages[-1].get('role') == 'assistant'
             and not relocated_search_turn):
-        filler_text = "[system: previous tool result returned above; no new message from the user]"
+        # Wording matters: the list now ends on a sibling's answer, and the nearest user words
+        # are the sibling's question. Steer the model back to its own tool result (bug 1533).
+        filler_text = ("[system: the tool result above is for your request. Later exchanges above have "
+                       "already been answered. Reply only about your own task.]")
         logger.warning(
             f"[CLAUDE_CONTEXT] Context for session {session_id} ends on an assistant message "
             f"(concurrent-request lap); inserting persisted hidden_text user filler to keep the call valid"
@@ -6143,7 +6187,8 @@ async def process_message_task(websocket, session_id, session_conversation_id, u
                     session_id,
                     stream=False,  # Explicitly disable streaming for tool responses
                     conversation_id=processing_conversation_id,
-                    user_id=user_id
+                    user_id=user_id,
+                    request_id=request_id,  # continuation: mark in-flight siblings' messages
                 )
                 
                 # Create a task for cancellability (fixes "cannot reuse coroutine" error)
