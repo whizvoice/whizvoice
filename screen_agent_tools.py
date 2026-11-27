@@ -9,6 +9,7 @@ import asyncio
 from typing import Optional, Dict, Any
 
 from tool_payload_ids import tool_payload_chat_ids
+from device_send import send_tool_to_device
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -71,18 +72,16 @@ async def agent_launch_app(app_name: str, user_id: str = None, websocket = None,
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending tool_execution message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_launch_app command for '{app_name}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending tool_execution message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_launch_app")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_launch_app command for '{app_name}'")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -172,18 +171,16 @@ async def agent_disable_continuous_listening(user_id: str = None, websocket = No
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending disable_continuous_listening message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent disable_continuous_listening command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending disable_continuous_listening message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "disable_continuous_listening")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent disable_continuous_listening command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -276,18 +273,16 @@ async def agent_set_tts_enabled(enabled: bool, user_id: str = None, websocket = 
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending set_tts_enabled message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent set_tts_enabled command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending set_tts_enabled message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "set_tts_enabled")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent set_tts_enabled command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -392,18 +387,16 @@ async def agent_close_app(user_id: str = None, websocket = None,
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending close_app message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent close_app command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending close_app message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_close_app")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent close_app command")
 
         # Don't wait for result - the app will be closing and the WebSocket will disconnect
         return {
@@ -457,18 +450,16 @@ async def agent_open_app(user_id: str = None, websocket = None,
             **tool_payload_chat_ids(conversation_id),
         }
 
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending open_app message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent open_app command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending open_app message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_open_app")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent open_app command")
 
         # Wait for result - unlike close_app, the app stays alive
         if tool_result_handler:
@@ -546,17 +537,15 @@ async def agent_close_other_app(app_name: str, user_id: str = None, websocket = 
             **tool_payload_chat_ids(conversation_id),
         }
 
-        try:
-            message_json = json.dumps(tool_execution_message)
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_close_other_app command for '{app_name}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_close_other_app")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_close_other_app command for '{app_name}'")
 
         if tool_result_handler:
             logger.info(f"Waiting for close_other_app result (request_id: {tool_request_id})")
@@ -648,17 +637,15 @@ async def agent_log_health_data(data_type: str, value: float, date: str = None, 
             **tool_payload_chat_ids(conversation_id),
         }
 
-        try:
-            message_json = json.dumps(tool_execution_message)
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_log_health_data command: {data_type}={value}")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_log_health_data")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_log_health_data command: {data_type}={value}")
 
         if tool_result_handler:
             logger.info(f"Waiting for agent_log_health_data result (request_id: {tool_request_id})")
@@ -726,12 +713,11 @@ async def agent_open_health_app_settings(user_id: str = None,
             **tool_payload_chat_ids(conversation_id),
         }
 
-        try:
-            await websocket.send_text(json.dumps(tool_execution_message))
-            logger.info("Sent agent_open_health_app_settings command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {e}")
-            return {"status": "error", "error": f"Failed to send command: {e}", "success": False}
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_open_health_app_settings")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
+            return {"status": "error", "error": f"Failed to send command: {send_error}", "success": False}
+        logger.info("Sent agent_open_health_app_settings command")
 
         if tool_result_handler:
             try:
@@ -774,12 +760,11 @@ async def _send_tool_and_wait(tool_name: str, params: dict, user_id, websocket,
         **tool_payload_chat_ids(conversation_id),
     }
 
-    try:
-        await websocket.send_text(json.dumps(tool_execution_message))
-        logger.info(f"Sent {tool_name} to device (request: {tool_request_id})")
-    except Exception as e:
-        logger.error(f"{tool_name}: Failed to send WebSocket message: {e}")
-        return {"status": "error", "error": f"Failed to send command to device: {e}", "success": False}
+    send_error = await send_tool_to_device(websocket, tool_execution_message, tool_name)
+    if send_error:
+        logger.error(f"{tool_name}: Failed to send WebSocket message: {send_error}")
+        return {"status": "error", "error": f"Failed to send command to device: {send_error}", "success": False}
+    logger.info(f"Sent {tool_name} to device (request: {tool_request_id})")
 
     if not tool_result_handler:
         return {"status": "sent", "message": f"{tool_name} sent to device", "request_id": tool_request_id}

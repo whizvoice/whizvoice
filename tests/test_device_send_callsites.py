@@ -9,6 +9,7 @@ import maps_tools
 import device_control_tools
 import messaging_tools
 import music_tools
+import screen_agent_tools
 
 
 ERROR_DICT = {"status": "error", "error": "Failed to send command to device: boom", "success": False}
@@ -57,6 +58,22 @@ class TestDeviceToolsSendThroughHelper(unittest.IsolatedAsyncioTestCase):
                 user_id="u", websocket=object(), tool_result_handler=None, conversation_id=1,
             )
         self.assertEqual(m.await_args.args[1]["tool"], "agent_pause_youtube_music")
+        self.assertEqual(result, ERROR_DICT)
+
+    async def test_screen_agent_shared_helper_sends_through_helper_and_keeps_error_text(self):
+        with patch("screen_agent_tools.send_tool_to_device", new=AsyncMock(return_value="boom")) as m:
+            result = await screen_agent_tools._send_tool_and_wait(
+                "agent_x", {}, "u", websocket=object(), tool_result_handler=None, conversation_id=1,
+            )
+        self.assertEqual(m.await_args.args[1]["tool"], "agent_x")
+        self.assertEqual(result, ERROR_DICT)
+
+    async def test_screen_agent_close_app_sends_through_helper(self):
+        with patch("screen_agent_tools.send_tool_to_device", new=AsyncMock(return_value="boom")) as m:
+            result = await screen_agent_tools.agent_close_app(
+                user_id="u", websocket=object(), tool_result_handler=None, conversation_id=1,
+            )
+        self.assertEqual(m.await_args.args[1]["tool"], "agent_close_app")
         self.assertEqual(result, ERROR_DICT)
 
 
