@@ -10,9 +10,24 @@ from typing import Optional, Dict, Any
 
 from tool_payload_ids import tool_payload_chat_ids
 from device_send import send_tool_to_device
+from send_gate import DRAFT_TOOLS
 
 # Configure logging
 logger = logging.getLogger(__name__)
+
+# Added to every successful draft result. The system prompt already says to act rather than ask,
+# but on "make it more polite" the model still proposed wording in chat instead of redrafting.
+REDRAFT_REMINDER = (
+    "If the user asks for changes, call the draft tool again with the changes right away "
+    "so the user can review them. DO NOT propose changes in chat."
+)
+
+
+def add_redraft_reminder(tool_name: str, result: Any) -> Any:
+    """Attach REDRAFT_REMINDER to a successful draft tool result; anything else is returned as is."""
+    if tool_name in DRAFT_TOOLS and isinstance(result, dict) and result.get("success") is True:
+        result["reminder"] = REDRAFT_REMINDER
+    return result
 
 async def agent_whatsapp_select_chat(chat_name: str, user_id: str = None, websocket = None,
                                tool_result_handler = None, conversation_id: str = None) -> dict:
