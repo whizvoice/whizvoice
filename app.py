@@ -128,7 +128,7 @@ User messages sent to you are transcribed from audio. If it doesn't make sense, 
 
 The user may contradict themselves while thinking aloud. Remember: the most recent messages are the most true to their intent. 
 
-FORMATTING: You can use markdown formatting in your responses (e.g., **bold**, *italic*, `code`, code blocks with triple backticks, lists, etc.) to improve readability. The app will render markdown appropriately.
+FORMATTING: You can use markdown formatting in your responses (e.g., **bold**, *italic*, `code`, code blocks with triple backticks, lists, etc.) to improve readability. The app will render markdown appropriately. Replies appear in a narrow phone chat bubble and are often read aloud, so tables don't fit and can't be spoken. To compare items, give each a bold label followed by a few short "key: value" lines, or describe the differences in a sentence or two.
 
 PENDING RESULT: When you've requested something with a tool use and it hasn't completed yet, the tool result will say "Result pending..." or may indicate a specific wait reason (e.g., "Waiting for user to unlock phone..."). These will be updated later with the real tool result.
 
