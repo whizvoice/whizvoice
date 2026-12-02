@@ -23,11 +23,11 @@ from asana_tools import asana_tools, get_asana_sections, get_asana_tasks, get_as
 import tool_dedupe
 import send_gate
 from about_me_tool import about_me_tools, get_app_info, get_user_data
-from screen_agent_tools import screen_agent_tools, agent_launch_app, agent_disable_continuous_listening, agent_set_tts_enabled, agent_close_app, agent_open_app, agent_close_other_app, cancel_pending_screen_tools, agent_log_health_data, agent_open_health_app_settings, agent_press_back, agent_get_ui, agent_peek_app, agent_click, agent_insert_text, _send_tool_and_wait
+from screen_agent_tools import screen_agent_tools, STUCK_RECOVERY_PROMPT, agent_launch_app, agent_disable_continuous_listening, agent_set_tts_enabled, agent_close_app, agent_open_app, agent_close_other_app, cancel_pending_screen_tools, agent_log_health_data, agent_open_health_app_settings, agent_press_back, agent_get_ui, agent_peek_app, agent_click, agent_insert_text, _send_tool_and_wait
 from device_control_tools import device_control_tools, RAGE_SHAKE_MODES, agent_set_alarm, agent_set_timer, agent_dismiss_alarm, agent_dismiss_timer, agent_stop_ringing, agent_snooze_rage_shake, agent_submit_bug_report, agent_dismiss_amdroid_alarm, agent_get_next_alarm, agent_delete_alarm, agent_toggle_flashlight, agent_draft_calendar_event, agent_save_calendar_event, agent_dial_phone_number, agent_press_call_button, agent_set_volume
 from screen_agent_queue import screen_agent_queue
 from autofix_trigger import schedule_autofix_trigger
-from messaging_tools import messaging_tools, agent_whatsapp_select_chat, agent_whatsapp_send_message, agent_whatsapp_draft_message, agent_sms_select_chat, agent_sms_draft_message, agent_sms_send_message, agent_dismiss_draft
+from messaging_tools import messaging_tools, add_redraft_reminder, agent_whatsapp_select_chat, agent_whatsapp_send_message, agent_whatsapp_draft_message, agent_sms_select_chat, agent_sms_draft_message, agent_sms_send_message, agent_dismiss_draft
 from music_tools import music_tools, agent_play_youtube_music, agent_queue_youtube_music, agent_play_next_youtube_music, agent_pause_youtube_music, get_music_app_preference, set_music_app_preference
 from maps_tools import maps_tools, agent_search_google_maps_location, agent_search_google_maps_phrase, agent_get_google_maps_directions, agent_recenter_google_maps, agent_fullscreen_google_maps, agent_select_location_from_list
 from color_tools import color_tools, pick_random_color
@@ -128,14 +128,14 @@ User messages sent to you are transcribed from audio. If it doesn't make sense, 
 
 The user may contradict themselves while thinking aloud. Remember: the most recent messages are the most true to their intent. 
 
-FORMATTING: You can use markdown formatting in your responses (e.g., **bold**, *italic*, `code`, code blocks with triple backticks, lists, etc.) to improve readability. The app will render markdown appropriately.
+FORMATTING: You can use markdown formatting in your responses (e.g., **bold**, *italic*, `code`, code blocks with triple backticks, lists, etc.) to improve readability. The app will render markdown appropriately. Replies appear in a narrow phone chat bubble and are often read aloud, so tables don't fit and can't be spoken. To compare items, give each a bold label followed by a few short "key: value" lines, or describe the differences in a sentence or two.
 
 PENDING RESULT: When you've requested something with a tool use and it hasn't completed yet, the tool result will say "Result pending..." or may indicate a specific wait reason (e.g., "Waiting for user to unlock phone..."). These will be updated later with the real tool result.
 
 ACT, DON'T ASK: Users are multitasking and won't see a clarifying question. Requests that aren't executed are dropped. When the user asks for an action, make a tool call towards what the user wants in that turn. Fill in anything ambiguous with your best guess, and don't skip it because you think it's already done — you only know device state from a tool result, and repeating an open, navigate, play, or draft is harmless. The user can always correct what you've done after they see it on the screen (e.g. the draft message overlay before you send).
 
 SCREEN AGENT TOOLS ARE SLOW: Screen agent tools (those starting with agent_) can take many seconds to finish on the device. If you've already requested one and its result is still "Result pending...", DO NOT make a duplicate tool call while the first call is still running. Just tell the user it's still in progress and wait for the real result. Once a real result arrives, including a timeout or failure, retry the tool once before suggesting the user do it manually.
-"""
+""" + STUCK_RECOVERY_PROMPT
 
 # can concatenate additional tools here if needed
 tools = asana_tools + about_me_tools + screen_agent_tools + device_control_tools + messaging_tools + music_tools + maps_tools + color_tools + location_tools + weather_tools + contacts_tools
@@ -577,7 +577,41 @@ class _SafetyNetSkip(Exception):
     pass
 
 
-async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool = None, conversation_id: Optional[int] = None, with_tools: bool = True, user_id: str = None):
+def wrap_in_flight_sibling_text(text: str) -> str:
+    """How a sibling request's still-unanswered user message is shown to a continuing request."""
+    return (f"[The user also said: '{text}'. A separate response is already handling this. "
+            f"Do not answer it here.]")
+
+
+def _mark_in_flight_sibling_messages(raw_messages, request_id: str, active_requests) -> list:
+    """Strip Redis metadata and wrap user text written by sibling requests that are still running.
+
+    Requests on one conversation share its context. When THIS request continues after a tool
+    result it re-reads that context and finds any sibling's user message in it; left bare, the
+    model answers the sibling's question itself and drops its own task (bug 1533: the weight
+    turn picked a color and never confirmed the weight). A sibling that has already finished
+    is plain history (its answer is in the list) and is left alone. Only text is wrapped;
+    tool_result rows are never the model's to answer.
+    """
+    out = []
+    for msg in raw_messages:
+        rid = msg.get('_request_id')
+        clean = {k: v for k, v in msg.items() if k not in ('_timestamp', '_request_id', '_cancelled')}
+        if (msg.get('role') == 'user' and rid and rid != request_id and rid in active_requests):
+            content = clean.get('content')
+            if isinstance(content, str):
+                clean['content'] = wrap_in_flight_sibling_text(content)
+            elif isinstance(content, list):
+                clean['content'] = [
+                    {**b, 'text': wrap_in_flight_sibling_text(b['text'])}
+                    if isinstance(b, dict) and b.get('type') == 'text' else b
+                    for b in content
+                ]
+        out.append(clean)
+    return out
+
+
+async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool = None, conversation_id: Optional[int] = None, with_tools: bool = True, user_id: str = None, request_id: Optional[str] = None):
     """
     Standard method to call Claude API with consistent parameters.
 
@@ -589,10 +623,17 @@ async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool 
 
     conversation_id: Optional - if provided, will reload context from DB if empty
     with_tools: Whether to include tools in the request (default True)
+    request_id: Pass on a continuation call (after a tool result) so user messages owned by
+                sibling requests that are still in flight are marked as theirs to answer.
     """
     # Get messages from session (without internal metadata fields like _timestamp)
     # This returns new dicts, so we don't mutate the original messages in Redis
-    messages = await get_chat_messages_for_claude(session_id)
+    if request_id:
+        raw_messages = await get_chat_messages(session_id)
+        active_requests = await get_active_requests(session_id)
+        messages = _mark_in_flight_sibling_messages(raw_messages, request_id, active_requests)
+    else:
+        messages = await get_chat_messages_for_claude(session_id)
 
     # SAFETY NET: If context is empty but we have a conversation_id, try to load from database
     # This handles edge cases where Redis session might have been cleared unexpectedly
@@ -764,7 +805,10 @@ async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool 
     # message (a valid server-tool resume shape); don't append a user filler over it.
     if (messages and messages[-1].get('role') == 'assistant'
             and not relocated_search_turn):
-        filler_text = "[system: previous tool result returned above; no new message from the user]"
+        # Wording matters: the list now ends on a sibling's answer, and the nearest user words
+        # are the sibling's question. Steer the model back to its own tool result (bug 1533).
+        filler_text = ("[system: the tool result above is for your request. Later exchanges above have "
+                       "already been answered. Reply only about your own task.]")
         logger.warning(
             f"[CLAUDE_CONTEXT] Context for session {session_id} ends on an assistant message "
             f"(concurrent-request lap); inserting persisted hidden_text user filler to keep the call valid"
@@ -2417,6 +2461,7 @@ async def _execute_tool_observed(tool_name, tool_args, user_id: Optional[str] = 
     `conversation_id` may be the client's legacy negative id (or None) on a chat's first turn.
     """
     result = await execute_tool(tool_name, tool_args, user_id, **context)
+    result = add_redraft_reminder(tool_name, result)
     tracking_id = context.get("tracking_conversation_id") or context.get("conversation_id")
     return await contact_import.observe(tool_name, tool_args, user_id, tracking_id, result)
 
@@ -6143,7 +6188,8 @@ async def process_message_task(websocket, session_id, session_conversation_id, u
                     session_id,
                     stream=False,  # Explicitly disable streaming for tool responses
                     conversation_id=processing_conversation_id,
-                    user_id=user_id
+                    user_id=user_id,
+                    request_id=request_id,  # continuation: mark in-flight siblings' messages
                 )
                 
                 # Create a task for cancellability (fixes "cannot reuse coroutine" error)

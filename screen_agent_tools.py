@@ -9,6 +9,7 @@ import asyncio
 from typing import Optional, Dict, Any
 
 from tool_payload_ids import tool_payload_chat_ids
+from device_send import send_tool_to_device
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ async def agent_launch_app(app_name: str, user_id: str = None, websocket = None,
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 5.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_launch_app",
@@ -65,22 +67,21 @@ async def agent_launch_app(app_name: str, user_id: str = None, websocket = None,
                 "app_name": app_name
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending tool_execution message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_launch_app command for '{app_name}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending tool_execution message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_launch_app")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_launch_app command for '{app_name}'")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -90,7 +91,7 @@ async def agent_launch_app(app_name: str, user_id: str = None, websocket = None,
                 # Wait for tool result with timeout (5 seconds for faster response)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=5.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Tool execution result for {tool_request_id}: {result}")
@@ -158,28 +159,28 @@ async def agent_disable_continuous_listening(user_id: str = None, websocket = No
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 3.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_disable_continuous_listening",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending disable_continuous_listening message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent disable_continuous_listening command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending disable_continuous_listening message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "disable_continuous_listening")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent disable_continuous_listening command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -189,7 +190,7 @@ async def agent_disable_continuous_listening(user_id: str = None, websocket = No
                 # Wait for tool result with timeout
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=3.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Disable continuous listening result for {tool_request_id}: {result}")
@@ -258,6 +259,7 @@ async def agent_set_tts_enabled(enabled: bool, user_id: str = None, websocket = 
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 3.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_set_tts_enabled",
@@ -266,22 +268,21 @@ async def agent_set_tts_enabled(enabled: bool, user_id: str = None, websocket = 
                 "enabled": enabled
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending set_tts_enabled message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent set_tts_enabled command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending set_tts_enabled message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "set_tts_enabled")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent set_tts_enabled command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -291,7 +292,7 @@ async def agent_set_tts_enabled(enabled: bool, user_id: str = None, websocket = 
                 # Wait for tool result with timeout
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=3.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Set TTS enabled result for {tool_request_id}: {result}")
@@ -374,28 +375,28 @@ async def agent_close_app(user_id: str = None, websocket = None,
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 5.0  # fire-and-forget: the server does not wait, this is the device's own budget
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_close_app",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending close_app message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent close_app command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending close_app message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_close_app")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent close_app command")
 
         # Don't wait for result - the app will be closing and the WebSocket will disconnect
         return {
@@ -438,27 +439,27 @@ async def agent_open_app(user_id: str = None, websocket = None,
                 "success": False
             }
 
+        timeout = 5.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_open_app",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending open_app message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent open_app command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending open_app message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_open_app")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent open_app command")
 
         # Wait for result - unlike close_app, the app stays alive
         if tool_result_handler:
@@ -467,7 +468,7 @@ async def agent_open_app(user_id: str = None, websocket = None,
             try:
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=5.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Open app result for {tool_request_id}: {result}")
@@ -523,6 +524,7 @@ async def agent_close_other_app(app_name: str, user_id: str = None, websocket = 
                 "success": False
             }
 
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_close_other_app",
@@ -531,20 +533,19 @@ async def agent_close_other_app(app_name: str, user_id: str = None, websocket = 
                 "app_name": app_name
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
-        try:
-            message_json = json.dumps(tool_execution_message)
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_close_other_app command for '{app_name}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_close_other_app")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_close_other_app command for '{app_name}'")
 
         if tool_result_handler:
             logger.info(f"Waiting for close_other_app result (request_id: {tool_request_id})")
@@ -552,7 +553,7 @@ async def agent_close_other_app(app_name: str, user_id: str = None, websocket = 
             try:
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=15.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Close other app result for {tool_request_id}: {result}")
@@ -619,6 +620,7 @@ async def agent_log_health_data(data_type: str, value: float, date: str = None, 
                 "success": False
             }
 
+        timeout = 30.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_log_health_data",
@@ -631,20 +633,19 @@ async def agent_log_health_data(data_type: str, value: float, date: str = None, 
                 **({"date": date} if date else {}),
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
-        try:
-            message_json = json.dumps(tool_execution_message)
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_log_health_data command: {data_type}={value}")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_log_health_data")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_log_health_data command: {data_type}={value}")
 
         if tool_result_handler:
             logger.info(f"Waiting for agent_log_health_data result (request_id: {tool_request_id})")
@@ -652,7 +653,7 @@ async def agent_log_health_data(data_type: str, value: float, date: str = None, 
             try:
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=30.0
+                    timeout=timeout
                 )
 
                 logger.info(f"agent_log_health_data result for {tool_request_id}: {result}")
@@ -701,26 +702,27 @@ async def agent_open_health_app_settings(user_id: str = None,
         if not websocket:
             return {"error": "No connection to device available", "success": False}
 
+        timeout = 70.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_open_health_app_settings",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
-        try:
-            await websocket.send_text(json.dumps(tool_execution_message))
-            logger.info("Sent agent_open_health_app_settings command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {e}")
-            return {"status": "error", "error": f"Failed to send command: {e}", "success": False}
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_open_health_app_settings")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
+            return {"status": "error", "error": f"Failed to send command: {send_error}", "success": False}
+        logger.info("Sent agent_open_health_app_settings command")
 
         if tool_result_handler:
             try:
                 result = await tool_result_handler.wait_for_tool_result(
-                    request_id=tool_request_id, timeout=70.0
+                    request_id=tool_request_id, timeout=timeout
                 )
                 logger.info(f"agent_open_health_app_settings result for {tool_request_id}: {result}")
                 return result
@@ -754,15 +756,15 @@ async def _send_tool_and_wait(tool_name: str, params: dict, user_id, websocket,
         "request_id": tool_request_id,
         "params": params,
         "conversation_id": conversation_id,
+        "budget_ms": int(timeout * 1000),
         **tool_payload_chat_ids(conversation_id),
     }
 
-    try:
-        await websocket.send_text(json.dumps(tool_execution_message))
-        logger.info(f"Sent {tool_name} to device (request: {tool_request_id})")
-    except Exception as e:
-        logger.error(f"{tool_name}: Failed to send WebSocket message: {e}")
-        return {"status": "error", "error": f"Failed to send command to device: {e}", "success": False}
+    send_error = await send_tool_to_device(websocket, tool_execution_message, tool_name)
+    if send_error:
+        logger.error(f"{tool_name}: Failed to send WebSocket message: {send_error}")
+        return {"status": "error", "error": f"Failed to send command to device: {send_error}", "success": False}
+    logger.info(f"Sent {tool_name} to device (request: {tool_request_id})")
 
     if not tool_result_handler:
         return {"status": "sent", "message": f"{tool_name} sent to device", "request_id": tool_request_id}
@@ -832,6 +834,14 @@ async def agent_insert_text(text: str, element_id: int = None, user_id: str = No
 
 
 # Define the Screen Agent tools for Claude
+# Appended to CLAUDE_SYSTEM_PROMPT (app.py). The phone attaches a `stuck` block to any screen agent
+# tool result with success=false: goal, failed_step, foreground_app, screen (the interactable element
+# list with [n] ids, already registered for agent_click) and recovery. This paragraph tells the model
+# what to do with it. Kept here so test_stuck_recovery.py can import it without importing app.py.
+STUCK_RECOVERY_PROMPT = """
+STUCK SCREEN AGENT TOOLS: When a screen agent tool result contains a "stuck" object, the tool gave up on an unexpected screen. Read stuck.goal and stuck.failed_step, then look at stuck.screen: it is the live list of on-screen elements with [n] ids, and those ids are valid for agent_click RIGHT NOW (no agent_get_ui needed). Look for an obstacle such as a permission prompt, an ad, a banner, a popup or a sign-in nag, and clear it with agent_click on a dismissive element ("Don't allow", "No thanks", "Not now", "Close", "Skip", "Cancel") or with agent_press_back. NEVER tap Allow/Accept on a permission prompt and NEVER tap anything that would send, pay, buy, delete, call or sign in. If stuck.foreground_app is not the app the tool needed, launch that app instead of clicking. Then call the original tool once more with the same arguments. If it fails again, tell the user briefly what is on screen and stop; do not loop.
+"""
+
 screen_agent_tools = [
     {
         "type": "custom",
@@ -881,7 +891,7 @@ screen_agent_tools = [
     {
         "type": "custom",
         "name": "agent_close_app",
-        "description": "Stop or close the WhizVoice app completely. This will exit the app, stopping all voice listening and background services. Use this when the user wants to close, exit, stop, or quit, or wants you to go away, or says something like 'that's it' or 'that's all' or 'I'm good now'. This function automatically full screens Google Maps if there is an active Google Maps navigation in overlay mode, so the user can continue their navigation.",
+        "description": "Stop or close the WhizVoice app completely. Use this when the user wants to close, exit, stop, or quit, or wants you to go away, or says something like 'that's it' or 'that's all' or 'I'm good now'. This function automatically full screens Google Maps if there is an active Google Maps navigation in overlay mode, so the user can continue their navigation.",
         "input_schema": {
             "type": "object",
             "properties": {},
@@ -955,7 +965,7 @@ screen_agent_tools = [
     {
         "type": "custom",
         "name": "agent_get_ui",
-        "description": "Works in ANY app. Dump the current on-screen UI so you can pick an element to click or type into. Returns a list where each interactable node has a stable element_id prefix like [3]. Call this before agent_click or agent_insert_text. Re-call it if the UI has changed since your last dump (e.g. after navigating, typing, or dismissing something).",
+        "description": "Works in ANY app. Dump the current on-screen UI so you can pick an element to click or type into. Returns a list where each interactable node has a stable element_id prefix like [3]. Call this before agent_click or agent_insert_text, unless the previous tool result already carries a stuck.screen list: those ids are current and can be clicked directly. Re-call it if the UI has changed since your last dump (e.g. after navigating, typing, or dismissing something).",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -991,13 +1001,13 @@ screen_agent_tools = [
     {
         "type": "custom",
         "name": "agent_click",
-        "description": "Works in ANY app. Click an on-screen element by its element_id. You MUST call agent_get_ui first to obtain valid element_ids. If the element is not itself clickable, the closest clickable ancestor is used. Fails with an error asking you to re-dump if the UI has changed since the last agent_get_ui.",
+        "description": "Works in ANY app. Click an on-screen element by its element_id. Valid element_ids come from the most recent agent_get_ui output, or from the stuck.screen list in a failed screen agent tool result (those ids are registered on the phone and need no agent_get_ui first). If the element is not itself clickable, the closest clickable ancestor is used. Fails with an error asking you to re-dump if the UI has changed since the ids were produced.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "element_id": {
                     "type": "integer",
-                    "description": "The integer id shown in square brackets in the most recent agent_get_ui output, e.g. the 3 in [3]."
+                    "description": "The integer id shown in square brackets, e.g. the 3 in [3], from the most recent agent_get_ui output or from a tool result's stuck.screen list."
                 }
             },
             "required": ["element_id"]
