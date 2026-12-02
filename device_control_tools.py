@@ -8,8 +8,10 @@ rather than UI automation via the accessibility service. They are faster and mor
 import logging
 import json
 import uuid
+from datetime import datetime
 from typing import Optional
 
+from preferences import get_user_timezone
 from tool_payload_ids import tool_payload_chat_ids
 from device_send import send_tool_to_device
 
@@ -69,8 +71,73 @@ async def agent_set_alarm(hour: int, minute: int, label: str = None,
     params = {"hour": hour, "minute": minute}
     if label:
         params["label"] = label
-    return await _send_device_tool(
+    result = await _send_device_tool(
         "agent_set_alarm", params, user_id, websocket, tool_result_handler, conversation_id
+    )
+    if isinstance(result, dict) and result.get("success"):
+        result["reminder"] = _alarm_am_pm_reminder(hour, minute, _user_local_now(user_id))
+    return result
+
+
+def _user_local_now(user_id: Optional[str]) -> Optional[datetime]:
+    """Current time in the user's timezone, or None if it can't be determined."""
+    if not user_id:
+        return None
+    try:
+        success, user_tz = get_user_timezone(user_id)
+        return datetime.now(user_tz) if success else None
+    except Exception as e:
+        logger.warning(f"Could not get local time for alarm reminder (user {user_id}): {e}")
+        return None
+
+
+def _format_12h(hour: int, minute: int) -> str:
+    return f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
+
+
+def _format_wait(minutes: int) -> str:
+    hours, mins = divmod(minutes, 60)
+    if hours and mins:
+        return f"{hours}h {mins}m"
+    return f"{hours}h" if hours else f"{mins}m"
+
+
+def _alarm_am_pm_reminder(hour: int, minute: int, now: Optional[datetime] = None) -> str:
+    """Post-set nudge to re-check the AM/PM rules from the agent_set_alarm description.
+
+    When the user's local time is known, the comparison is done here rather than left
+    to the model: the result says how far away the alarm is and whether the other
+    AM/PM reading of the same clock time would have come sooner.
+    """
+    set_time = _format_12h(hour, minute)
+    am_pm = set_time[-2:]
+    timing = ""
+    if now is not None:
+        wait = (hour * 60 + minute - (now.hour * 60 + now.minute)) % 1440 or 1440
+        other_wait = (wait - 720) % 1440 or 1440
+        other_time = _format_12h((hour + 12) % 24, minute)
+        timing = (
+            f" The user's current local time is {_format_12h(now.hour, now.minute)}, "
+            f"so this alarm rings in {_format_wait(wait)}. If the user asked for a relative time "
+            f"('in 15 minutes', 'in an hour'), it must ring that long from now; if "
+            f"{_format_wait(wait)} is not what they asked for, the alarm is WRONG."
+        )
+        if other_wait < wait:
+            timing += (
+                f" WARNING: {other_time} would come sooner (in {_format_wait(other_wait)}). "
+                f"Unless the user explicitly said {am_pm}, used a leading zero / 24-hour phrasing, "
+                f"or said 'wake me up AT' a bare clock time, {set_time} is WRONG and {other_time} "
+                "is what they meant."
+            )
+        else:
+            timing += f" That is the soonest reading of this clock time ({other_time} would be later)."
+    return (
+        f"This alarm was set for {set_time}.{timing} Double-check that against the "
+        "AM/PM DISAMBIGUATION rules: if the user did not say AM or PM, the alarm must be the "
+        "interpretation that comes soonest after the current time (unless they used a leading "
+        "zero / 24-hour phrasing, or wake-up context meaning the morning). If the AM/PM is wrong, "
+        "fix it now: agent_delete_alarm this alarm, then agent_set_alarm with the correct hour. "
+        f"Either way, tell the user the alarm time including {am_pm} so they can correct it."
     )
 
 
@@ -307,7 +374,7 @@ device_control_tools = [
     {
         "type": "custom",
         "name": "agent_set_alarm",
-        "description": "Set an alarm on the user's Android device. Use this when the user asks to set an alarm, wake-up alarm, etc. Use the current date and time (already provided in your context, or via get_current_datetime) to calculate the time the alarm needs to be set for. AM/PM DISAMBIGUATION: if the user gives a time without AM or PM (e.g. '5 30', 'five thirty'), choose whichever interpretation comes soonest in the future relative to the current time (at 3 PM, '5 30' means 5:30 PM; at 11 PM, '6 30' means 6:30 AM). Exceptions: a leading zero or 24-hour phrasing ('05:30', 'oh five thirty', 'seventeen thirty') is already 24-hour time, so use it literally; and wake-up context ('wake me up at 5 30') means the morning. State the resolved AM/PM after setting the alarm so the user can correct it. If the user asks you to set an alarm for a relative time less than three minutes from now, use agent_set_timer instead so that it's more accurate.",
+        "description": "Set an alarm on the user's Android device. Use this when the user asks to set an alarm, wake-up alarm, etc. Use the current date and time (already provided in your context) to calculate the time the alarm needs to be set for. AM/PM DISAMBIGUATION: if the user gives a time without AM or PM (e.g. '5 30', 'five thirty'), choose whichever interpretation comes soonest in the future relative to the current time (at 3 PM, '5 30' means 5:30 PM; at 11 PM, '6 30' means 6:30 AM). Exceptions: a leading zero or 24-hour phrasing ('05:30', 'oh five thirty', 'seventeen thirty') is already 24-hour time, so use it literally; and wake-up context with a bare clock time ('wake me up at 5 30') means the morning. RELATIVE TIMES ('wake me up in 15 minutes') are never ambiguous: add the duration to the current time. Under three minutes from now, use agent_set_timer instead. After setting, state the resolved AM/PM so the user can correct it.",
         "input_schema": {
             "type": "object",
             "properties": {
