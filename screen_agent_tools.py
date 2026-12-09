@@ -819,6 +819,23 @@ async def agent_click(element_id: int, user_id: str = None, websocket=None,
     )
 
 
+async def agent_scroll(direction: str, element_id: int = None, until_text: str = None,
+                       user_id: str = None, websocket=None, tool_result_handler=None,
+                       conversation_id: str = None) -> dict:
+    """Scroll the current screen. With until_text the phone keeps scrolling (up to 10 swipes)
+    until that text is on screen, hence the longer timeout."""
+    params: dict = {"direction": direction}
+    if element_id is not None:
+        params["element_id"] = element_id
+    if until_text is not None:
+        params["until_text"] = until_text
+    return await _send_tool_and_wait(
+        "agent_scroll", params,
+        user_id, websocket, tool_result_handler, conversation_id,
+        timeout=25.0,
+    )
+
+
 async def agent_insert_text(text: str, element_id: int = None, user_id: str = None,
                             websocket=None, tool_result_handler=None,
                             conversation_id: str = None) -> dict:
@@ -1011,6 +1028,30 @@ screen_agent_tools = [
                 }
             },
             "required": ["element_id"]
+        }
+    },
+    {
+        "type": "custom",
+        "name": "agent_scroll",
+        "description": "Works in ANY app. Scroll the current screen to reveal content that is not visible yet, e.g. further down a web page or a long list. direction is where you want to look: \"down\" shows content further down. Without until_text it scrolls once, about half a screen. With until_text it keeps scrolling (up to 10 times) until an element whose text contains that phrase is on screen, which is much faster than scrolling step by step; use a short, distinctive phrase you expect to appear verbatim. The result contains a fresh UI dump whose element_ids replace all earlier ones, so do not call agent_get_ui afterwards; call agent_get_ui with scope \"full\" only if you need to read non-interactable text. moved=false means the screen did not change: you have reached the end in that direction. moved is omitted when no scroll was needed because until_text was already on screen (scrolls=0). found says whether until_text appeared.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "direction": {
+                    "type": "string",
+                    "enum": ["down", "up", "left", "right"],
+                    "description": "Which way to look through the content."
+                },
+                "element_id": {
+                    "type": "integer",
+                    "description": "Optional. Scroll inside this element (a nested list or carousel) instead of the whole screen. From the most recent agent_get_ui output or a stuck.screen list."
+                },
+                "until_text": {
+                    "type": "string",
+                    "description": "Optional. Keep scrolling until an on-screen element's text or description contains this phrase (case-insensitive)."
+                }
+            },
+            "required": ["direction"]
         }
     },
     {

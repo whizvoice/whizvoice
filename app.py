@@ -23,7 +23,7 @@ from asana_tools import asana_tools, get_asana_sections, get_asana_tasks, get_as
 import tool_dedupe
 import send_gate
 from about_me_tool import about_me_tools, get_app_info, get_user_data
-from screen_agent_tools import screen_agent_tools, STUCK_RECOVERY_PROMPT, agent_launch_app, agent_disable_continuous_listening, agent_set_tts_enabled, agent_close_app, agent_open_app, agent_close_other_app, cancel_pending_screen_tools, agent_log_health_data, agent_open_health_app_settings, agent_press_back, agent_get_ui, agent_peek_app, agent_click, agent_insert_text, _send_tool_and_wait
+from screen_agent_tools import screen_agent_tools, STUCK_RECOVERY_PROMPT, agent_launch_app, agent_disable_continuous_listening, agent_set_tts_enabled, agent_close_app, agent_open_app, agent_close_other_app, cancel_pending_screen_tools, agent_log_health_data, agent_open_health_app_settings, agent_press_back, agent_get_ui, agent_peek_app, agent_click, agent_insert_text, agent_scroll, _send_tool_and_wait
 from device_control_tools import device_control_tools, RAGE_SHAKE_MODES, agent_set_alarm, agent_set_timer, agent_dismiss_alarm, agent_dismiss_timer, agent_stop_ringing, agent_snooze_rage_shake, agent_submit_bug_report, agent_dismiss_amdroid_alarm, agent_get_next_alarm, agent_delete_alarm, agent_toggle_flashlight, agent_draft_calendar_event, agent_save_calendar_event, agent_dial_phone_number, agent_press_call_button, agent_set_volume
 from screen_agent_queue import screen_agent_queue
 from autofix_trigger import schedule_autofix_trigger
@@ -118,7 +118,7 @@ set_stripe_config(STRIPE_SECRET_KEY, STRIPE_PRICE_ID)
 CLAUDE_SYSTEM_PROMPT = """You are Whiz Voice, a friendly AI chatbot that can help with anything. You have access to various tools that you MUST use when appropriate. Each tool's description explains when and how to use it — follow those. A couple of things the tool descriptions don't cover:
 
 - For music playback, we currently only support YouTube Music, not Spotify.
-- Apps without dedicated tools are still fully usable via agent_get_ui / agent_click / agent_insert_text, and agent_peek_app can read what's on screen in a backgrounded app.
+- Apps without dedicated tools are still fully usable via agent_get_ui / agent_click / agent_insert_text / agent_scroll, and agent_peek_app can read what's on screen in a backgrounded app.
 
 IMPORTANT: You MUST ACTUALLY USE the appropriate tools for all actions rather than just describing what you would do.
 
@@ -2369,6 +2369,25 @@ TOOL_REGISTRY = {
         ),
         "validation": lambda args: (
             {"error": "text is required."} if args.get('text') is None else None
+        )
+    },
+    "agent_scroll": {
+        "function_name": "agent_scroll",
+        "requires_auth": False,
+        "is_async": True,
+        "needs_websocket": True,
+        "args_mapping": lambda args, user_id, **kwargs: (
+            args.get('direction'),
+            args.get('element_id'),
+            args.get('until_text'),
+            user_id,
+            kwargs.get('websocket'),
+            kwargs.get('tool_result_handler'),
+            kwargs.get('conversation_id')
+        ),
+        "validation": lambda args: (
+            None if args.get('direction') in ("down", "up", "left", "right")
+            else {"error": "direction must be one of down, up, left, right."}
         )
     }
 }
