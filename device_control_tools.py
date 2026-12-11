@@ -304,6 +304,26 @@ async def agent_save_calendar_event(title: str, begin_time: str, end_time: str =
     )
 
 
+async def agent_get_calendar_events(start_time: str = None, end_time: str = None,
+                                    query: str = None, max_results: int = None,
+                                    user_id: str = None, websocket=None,
+                                    tool_result_handler=None, conversation_id: str = None) -> dict:
+    """Read events from the device's calendars for a time window."""
+    params = {}
+    if start_time:
+        params["start_time"] = start_time
+    if end_time:
+        params["end_time"] = end_time
+    if query:
+        params["query"] = query
+    if max_results:
+        params["max_results"] = max_results
+    return await _send_device_tool(
+        "agent_get_calendar_events", params, user_id, websocket, tool_result_handler, conversation_id,
+        timeout=30.0
+    )
+
+
 # ========== Phone ==========
 
 async def agent_dial_phone_number(phone_number: str, user_id: str = None, websocket=None,
@@ -562,6 +582,33 @@ device_control_tools = [
                 }
             },
             "required": ["action", "title", "begin_time"]
+        }
+    },
+    {
+        "type": "custom",
+        "name": "agent_get_calendar_events",
+        "description": "Read events from the calendars on the user's phone. Use this when the user asks what is on their calendar or schedule, when their next meeting is, whether they are free at some time, or for details of an existing event (time, location, notes). Read-only: it does not create or change events. Returns events in start-time order with times in the phone's local timezone; recurring events are expanded into individual occurrences, and declined or cancelled events are left out. With no arguments it returns the next 7 days starting now. It only sees calendars that are synced to the phone and shown in its calendar app, so a very recent change made elsewhere may not appear yet.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "start_time": {
+                    "type": "string",
+                    "description": "Start of the time window in ISO 8601 format in the user's local timezone (e.g., '2025-01-15T00:00:00'), or a date ('2025-01-15'). Defaults to now."
+                },
+                "end_time": {
+                    "type": "string",
+                    "description": "End of the time window in ISO 8601 format in the user's local timezone, or a date ('2025-01-15', which includes that whole day). Defaults to 7 days after start_time. For a single day, pass the same date as start_time and end_time."
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional text to filter by; only events whose title, location or description contains it (case-insensitive) are returned. When searching for a specific event, also widen the time window."
+                },
+                "max_results": {
+                    "type": "integer",
+                    "description": "Maximum number of events to return (default 25, maximum 100). The result has truncated=true when more events matched."
+                }
+            },
+            "required": []
         }
     },
     {
