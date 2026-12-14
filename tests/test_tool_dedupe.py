@@ -28,6 +28,13 @@ class FakeRedis:
         for member in [m for m, s in z.items() if min_score <= s <= max_score]:
             del z[member]
 
+    async def zrem(self, key, *members):
+        if self.fail:
+            raise RuntimeError("redis down")
+        z = self.zsets.get(key, {})
+        for member in members:
+            z.pop(member, None)
+
     async def zrangebyscore(self, key, min_score, max_score):
         if self.fail:
             raise RuntimeError("redis down")

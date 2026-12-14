@@ -134,7 +134,7 @@ PENDING RESULT: When you've requested something with a tool use and it hasn't co
 
 ACT, DON'T ASK: Users are multitasking and won't see a clarifying question. Requests that aren't executed are dropped. When the user asks for an action, make a tool call towards what the user wants in that turn. Fill in anything ambiguous with your best guess, and don't skip it because you think it's already done — you only know device state from a tool result, and repeating an open, navigate, play, or draft is harmless. The user can always correct what you've done after they see it on the screen (e.g. the draft message overlay before you send).
 
-SCREEN AGENT TOOLS ARE SLOW: Screen agent tools (those starting with agent_) can take many seconds to finish on the device. If you've already requested one and its result is still "Result pending...", DO NOT make a duplicate tool call while the first call is still running. Just tell the user it's still in progress and wait for the real result. Once a real result arrives, including a timeout or failure, retry the tool once before suggesting the user do it manually.
+SCREEN AGENT TOOLS ARE SLOW: Screen agent tools (those starting with agent_) can take many seconds to finish on the device. If you've already requested one and its result is still "Result pending...", DO NOT make a duplicate tool call while the first call is still running. Just tell the user it's still in progress and wait for the real result. Once a real result arrives, including a timeout or failure, retry the tool once before suggesting the user do it manually. The exception is a result marked outcome_unknown or duplicate_warning: the action may already have happened, so follow that result's how_to_proceed instead of retrying.
 """ + STUCK_RECOVERY_PROMPT
 
 # can concatenate additional tools here if needed
@@ -2615,8 +2615,70 @@ async def execute_tool_with_queue(tool_name, tool_args, user_id: Optional[str] =
         # Non-screen agent tools execute directly
         result = await execute_tool(tool_name, tool_args, user_id, **context)
 
+    if tool_dedupe.is_device_timeout(result):
+        return await _handle_device_timeout(tool_name, tool_args, user_id, request_id, result, context)
+
     await tool_dedupe.record_call(tool_name, tool_args, user_id, result, request_id)
     return result
+
+
+async def _handle_device_timeout(tool_name, tool_args, user_id, request_id, result, context):
+    """The server stopped waiting, but the phone may still finish and report.
+
+    Remember enough to apply that late result (apply_late_tool_result). For a
+    guarded tool, also record the call as "outcome unknown" so a retry is held
+    by the duplicate guard, and tell the model not to retry on its own.
+    """
+    # The device request id is plumbing for the late result, not for the model.
+    result = dict(result)
+    device_request_id = result.pop("request_id", None)
+    if device_request_id:
+        tool_result_handler.attach_late_context(device_request_id, {
+            "tool_name": tool_name,
+            "user_id": user_id,
+            "conversation_id": context.get("tracking_conversation_id") or context.get("conversation_id"),
+        })
+    if not tool_dedupe.is_guarded(tool_name):
+        return result
+    logger.warning(f"{tool_name} timed out with outcome unknown (device request {device_request_id})")
+    await tool_dedupe.record_unconfirmed(tool_name, tool_args, user_id, request_id, device_request_id)
+    return tool_dedupe.build_unknown_outcome(tool_name, result.get("timeout_seconds"))
+
+
+async def apply_late_tool_result(tool_request_id: str, tool_result: Any) -> bool:
+    """Apply a device result that arrived after the server timed out waiting for it.
+
+    Replaces the stored timeout with the real outcome, so the model's next turn
+    sees what actually happened, and settles the duplicate guard's "outcome
+    unknown" entry. Returns False when the request never timed out.
+    """
+    late = tool_result_handler.take_timed_out(tool_request_id)
+    if not late:
+        return False
+    tool_name = late.get("tool_name")
+    tool_use_id = late.get("tool_use_id")
+    logger.info(f"Applying late result for {tool_name} (device request {tool_request_id}, tool_use_id {tool_use_id})")
+
+    stored = dict(tool_result) if isinstance(tool_result, dict) else {"result": tool_result}
+    stored["arrived_after_timeout"] = True
+    stored["note"] = ("This is the real outcome of the call that first reported a timeout; "
+                      "the phone finished after the server stopped waiting.")
+    try:
+        if tool_use_id and late.get("conversation_id") is not None:
+            update_tool_result_in_db(
+                conversation_id=late["conversation_id"],
+                tool_use_id=tool_use_id,
+                result_content=stored,
+                user_id=late.get("user_id"),
+            )
+        if tool_use_id and late.get("session_id"):
+            await update_tool_results(late["session_id"], {tool_use_id: json.dumps(stored)})
+    except Exception as e:
+        logger.error(f"Failed to store late result for {tool_request_id}: {e}")
+
+    if tool_name:
+        await tool_dedupe.resolve_unconfirmed(tool_name, late.get("user_id"), tool_request_id, tool_result)
+    return True
 
 
 @app.get("/")
@@ -3377,10 +3439,18 @@ async def websocket_endpoint(websocket: WebSocket):
                             if success:
                                 logger.info(f"Successfully delivered tool result for request {tool_request_id}")
                             else:
-                                logger.warning(f"No pending execution found for tool result {tool_request_id}")
+                                # The server may have timed out on this request while the phone
+                                # was still working; its result is still the real outcome.
+                                try:
+                                    late_applied = await apply_late_tool_result(tool_request_id, tool_result)
+                                except Exception as late_err:
+                                    late_applied = False
+                                    logger.error(f"Failed to apply late tool result {tool_request_id}: {late_err}")
+                                if not late_applied:
+                                    logger.warning(f"No pending execution found for tool result {tool_request_id}")
                             # Ack regardless of handler outcome — for unknown/duplicate request_ids
-                            # the device should still stop retrying. Existing handler dedupe
-                            # (tool_result_handler.py:131-143) silently drops late deliveries.
+                            # the device should still stop retrying. A duplicate delivery is dropped
+                            # by the handler; a late one (after a timeout) is applied above.
                             try:
                                 await websocket.send_json({"type": "tool_result_ack", "request_id": tool_request_id})
                             except Exception as ack_err:

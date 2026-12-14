@@ -259,8 +259,10 @@ async def agent_whatsapp_send_message(message: str, user_id: str = None, websock
                 "success": False
             }
 
-        # Create the WebSocket message for the Android app
-        timeout = 8.0
+        # Create the WebSocket message for the Android app.
+        # 15 s like the other press-and-verify tools: the phone keeps 3 s in reserve, and
+        # sends measured up to 5.2 s normally and 11.3 s once (2026-12-13, sent twice).
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_whatsapp_send_message",
@@ -548,8 +550,8 @@ async def agent_sms_send_message(message: str, user_id: str = None, websocket = 
                 "success": False
             }
 
-        # Create the WebSocket message for the Android app
-        timeout = 8.0
+        # Create the WebSocket message for the Android app (15 s: see agent_whatsapp_send_message)
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_sms_send_message",
@@ -579,7 +581,7 @@ async def agent_sms_send_message(message: str, user_id: str = None, websocket = 
             logger.info(f"Waiting for SMS send message result from Android device (request_id: {tool_request_id})")
 
             try:
-                # Wait for tool result with timeout (8 seconds for send operation)
+                # Wait for tool result with timeout
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
                     timeout=timeout
