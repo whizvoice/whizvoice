@@ -1276,12 +1276,28 @@ async def _route_agent_select_chat(args, user_id, kwargs):
         return await agent_sms_select_chat(args.get('contact_name'), user_id, ws, trh, cid)
 
 
+# Names the model may use for the two apps that have their own draft/send flows. Anything else is
+# a generic app. Without these, "messages" with a contact_name would take the generic flow, which
+# ignores contact_name and drafts in whichever conversation the app happens to show.
+_MESSAGING_FLOW_BY_APP_NAME = {
+    "whatsapp": "whatsapp", "whats app": "whatsapp",
+    "sms": "sms", "text": "sms", "texts": "sms", "text message": "sms", "text messages": "sms",
+    "messages": "sms", "google messages": "sms",
+}
+
+
+def _messaging_flow(app_name):
+    """'whatsapp', 'sms', or None for a generic app (or no app)."""
+    return _MESSAGING_FLOW_BY_APP_NAME.get(" ".join((app_name or "").lower().split()))
+
+
 async def _route_agent_draft_message(args, user_id, kwargs):
-    """Route agent_draft_message to WhatsApp, SMS, or the generic foreground-app handler based on app."""
+    """Route agent_draft_message to WhatsApp, SMS, or the generic handler based on app."""
     ws = kwargs.get('websocket')
     trh = kwargs.get('tool_result_handler')
     cid = kwargs.get('conversation_id')
-    app = args.get('app')
+    app_name = (args.get('app') or '').strip()
+    app = _messaging_flow(app_name)
     if app == 'whatsapp':
         return await agent_whatsapp_draft_message(
             args.get('message'), args.get('contact_name'), user_id, ws, trh, cid, args.get('previous_text')
@@ -1290,29 +1306,35 @@ async def _route_agent_draft_message(args, user_id, kwargs):
         return await agent_sms_draft_message(
             args.get('message'), args.get('contact_name'), user_id, ws, trh, cid, args.get('previous_text')
         )
-    # Generic path: forward to the device's executeDraftMessage handler. Does NOT
-    # open any app — drafts into whatever app is currently in the foreground.
+    # Generic path: forward to the device's executeDraftMessage handler. The device drafts in
+    # the named app (opening it first), or with no app in whatever app is in front; it does not
+    # navigate to a chat. The device reports where the draft landed as drafted_in_app.
     params = {"message": args.get('message')}
     if args.get('previous_text'):
         params['previous_text'] = args.get('previous_text')
+    if app_name:
+        params['app'] = app_name
+    # Same wait as a WhatsApp draft that has to open its app first.
     return await _send_tool_and_wait(
-        "agent_draft_message", params, user_id, ws, trh, cid, timeout=10.0
+        "agent_draft_message", params, user_id, ws, trh, cid, timeout=25.0
     )
 
 
 async def _route_agent_send_message(args, user_id, kwargs):
-    """Route agent_send_message to WhatsApp, SMS, or the generic foreground-app handler based on app."""
+    """Route agent_send_message to WhatsApp, SMS, or the generic handler based on app."""
     ws = kwargs.get('websocket')
     trh = kwargs.get('tool_result_handler')
     cid = kwargs.get('conversation_id')
-    app = args.get('app')
+    app = _messaging_flow(args.get('app'))
     if app == 'whatsapp':
         return await agent_whatsapp_send_message(args.get('message'), user_id, ws, trh, cid)
     if app == 'sms':
         return await agent_sms_send_message(args.get('message'), user_id, ws, trh, cid)
-    # Generic path: tap the send button in whatever app is currently in the foreground.
+    # Generic path: the device sends in the app and chat the draft was made in (its own record),
+    # bringing that app back to the front first, so no app is passed. Longer wait than before
+    # because of that app switch.
     return await _send_tool_and_wait(
-        "agent_send_message", {}, user_id, ws, trh, cid, timeout=10.0
+        "agent_send_message", {}, user_id, ws, trh, cid, timeout=15.0
     )
 
 

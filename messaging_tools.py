@@ -715,14 +715,13 @@ messaging_tools = [
     {
         "type": "custom",
         "name": "agent_draft_message",
-        "description": "Draft a message and show it in an overlay for user review. Three modes: (1) WhatsApp — set app='whatsapp' and provide contact_name; the app will be opened and navigated to that chat automatically. (2) SMS / Google Messages — set app='sms' and provide contact_name; same auto-navigation. (3) Generic — omit app to draft into whatever app is currently in the foreground (Signal, Telegram, Discord, Slack, brightwheel, any compose field, etc.); does NOT open or switch apps, just uses the current one and does not need contact_name. You MUST use this BEFORE sending any message, so the user can review and confirm. The message appears in an overlay. If editing a previously drafted message, you MUST provide previous_text to show tracked changes (deletions in red strikethrough, additions in blue). If the message or the contact name is unclear, draft anyway with your best guess (look up the closest contact with get_contact_preference); the user sees both on screen and can correct them.",
+        "description": "Draft a message and show it in an overlay for user review. Three modes: (1) WhatsApp — set app='whatsapp' and provide contact_name; the app will be opened and navigated to that chat automatically. (2) SMS / Google Messages — set app='sms' and provide contact_name; same auto-navigation. (3) Any other app (Signal, Telegram, Discord, Slack, brightwheel, any compose field, etc.): Whiz does not find the chat for you and contact_name is not used. First open the app and navigate to the right chat yourself (agent_launch_app, agent_get_ui, agent_click), then call this, passing the app's name in app. If app is omitted the draft goes to the app currently in front; if that is Whiz the call fails and tells you to open or name the app. The result's drafted_in_app says where the draft is. When you redraft with previous_text, the draft stays in that same app and chat automatically. You MUST use this BEFORE sending any message, so the user can review and confirm. The message appears in an overlay. If editing a previously drafted message, you MUST provide previous_text to show tracked changes (deletions in red strikethrough, additions in blue). If the message or the contact name is unclear, draft anyway with your best guess (look up the closest contact with get_contact_preference); the user sees both on screen and can correct them.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "app": {
                     "type": "string",
-                    "enum": ["whatsapp", "sms"],
-                    "description": "Optional. Set to 'whatsapp' or 'sms' to open that messaging app and navigate to a chat. Omit to draft into the app currently in the foreground."
+                    "description": "Optional. 'whatsapp' or 'sms' opens that app and navigates to contact_name's chat. Any other app name (e.g. 'signal', 'telegram', 'slack') opens that app and drafts in the chat it is showing. Omit to draft in the app currently in front."
                 },
                 "message": {
                     "type": "string",
@@ -730,7 +729,7 @@ messaging_tools = [
                 },
                 "contact_name": {
                     "type": "string",
-                    "description": "The name, phone number, or contact of the recipient. Required when app is 'whatsapp' or 'sms' so the tool can navigate to that chat. Not needed (and ignored) when app is omitted."
+                    "description": "The name, phone number, or contact of the recipient. Required when app is 'whatsapp' or 'sms' so the tool can navigate to that chat. Not needed (and ignored) for any other app or when app is omitted."
                 },
                 "previous_text": {
                     "type": "string",
@@ -743,14 +742,14 @@ messaging_tools = [
     {
         "type": "custom",
         "name": "agent_send_message",
-        "description": "Send a previously drafted message. When app is 'whatsapp' or 'sms', opens that messaging app if needed and taps its send button. When app is omitted, taps the send button in whatever app is currently in the foreground (works for Signal, Telegram, Discord, Slack, and any other compose field). IMPORTANT: You MUST have already: 1) Drafted the message (agent_draft_message), 2) Received explicit user confirmation that they are ready to send. If the result contains suggest_import or suggest_update_preferred_app, follow its instruction after confirming the send.",
+        "description": "Send a previously drafted message. When app is 'whatsapp' or 'sms', opens that messaging app if needed and taps its send button. When app is omitted, sends in the app and chat the draft was made in (drafted_in_app), bringing it back to the front if needed (works for Signal, Telegram, Discord, Slack, and any other compose field). If that app is now showing a different chat, nothing is sent and the error says which chat is showing. IMPORTANT: You MUST have already: 1) Drafted the message (agent_draft_message), 2) Received explicit user confirmation that they are ready to send. If the result contains suggest_import or suggest_update_preferred_app, follow its instruction after confirming the send.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "app": {
                     "type": "string",
                     "enum": ["whatsapp", "sms"],
-                    "description": "Optional. Set to 'whatsapp' or 'sms' to send via that messaging app. Omit to send in the app currently in the foreground."
+                    "description": "Optional. Set to 'whatsapp' or 'sms' to send via that messaging app. Omit to send in the app the draft was made in."
                 },
                 "message": {
                     "type": "string",
