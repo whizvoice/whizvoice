@@ -371,7 +371,9 @@ async def agent_press_call_button(expected_number: str = None, user_id: str = No
         params["expected_number"] = expected_number
     return await _send_device_tool(
         "agent_press_call_button", params,
-        user_id, websocket, tool_result_handler, conversation_id
+        user_id, websocket, tool_result_handler, conversation_id,
+        # The device waits for the in-call screen to settle, taps Speaker, then confirms it reads on.
+        timeout=15.0
     )
 
 
