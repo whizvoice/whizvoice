@@ -304,6 +304,33 @@ async def agent_save_calendar_event(title: str, begin_time: str, end_time: str =
     )
 
 
+async def agent_edit_calendar_event(event_id, occurrence_start: str, scope: str = None,
+                                    title: str = None, begin_time: str = None, end_time: str = None,
+                                    description: str = None, location: str = None,
+                                    attendees: str = None, remove_attendees: str = None,
+                                    user_id: str = None, websocket=None,
+                                    tool_result_handler=None, conversation_id: str = None) -> dict:
+    """Change an existing calendar event. Only the fields given are sent, so the
+    device leaves everything else as it is. On an edit, `attendees` means guests
+    to add, which the device takes as `add_attendees`."""
+    params = {"event_id": event_id, "occurrence_start": occurrence_start}
+    optional = {
+        "scope": scope,
+        "title": title,
+        "begin_time": begin_time,
+        "end_time": end_time,
+        "description": description,
+        "location": location,
+        "add_attendees": attendees,
+        "remove_attendees": remove_attendees,
+    }
+    params.update({key: value for key, value in optional.items() if value is not None})
+    return await _send_device_tool(
+        "agent_edit_calendar_event", params, user_id, websocket, tool_result_handler, conversation_id,
+        timeout=30.0
+    )
+
+
 async def agent_get_calendar_events(start_time: str = None, end_time: str = None,
                                     query: str = None, max_results: int = None,
                                     user_id: str = None, websocket=None,
@@ -525,14 +552,31 @@ device_control_tools = [
     {
         "type": "custom",
         "name": "agent_calendar_event",
-        "description": "Draft or save a calendar event. Use action 'draft' to open the calendar app pre-filled with event details — after drafting, ask the user to confirm, then call again with action 'save'. Use action 'save' to save the event directly to the device calendar and dismiss the draft UI. Pass the same event params for both calls. NEVER use a fake or example email for guests. Use get_contact_preference to find email addresses. Guests can ONLY be invited by email, not phone number.",
+        "description": "Draft or save a calendar event. Use action 'draft' to open the calendar app pre-filled with event details — after drafting, ask the user to confirm, then call again with action 'save'. Use action 'save' to save the event directly to the device calendar and dismiss the draft UI. Pass the same event params for both calls. NEVER use a fake or example email for guests. Use get_contact_preference to find email addresses. Guests can ONLY be invited by email, not phone number. Use action 'edit' to change an existing event: first call agent_get_calendar_events, then pass that event's event_id and start (as occurrence_start) plus only the fields that change. Before calling edit, say the change back (old to new) and wait for a yes. If the event is recurring, pass scope: ask the user if they have not said whether they mean just this one or every one, name it in the confirm, and for 'series' say it changes all of them including past ones. Changing 'from this one onwards' is not supported.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["draft", "save"],
-                    "description": "Whether to draft (preview) or save the calendar event"
+                    "enum": ["draft", "save", "edit"],
+                    "description": "draft (preview) or save a new event, or edit an existing one"
+                },
+                "event_id": {
+                    "type": "integer",
+                    "description": "edit only: event_id from agent_get_calendar_events."
+                },
+                "occurrence_start": {
+                    "type": "string",
+                    "description": "edit only: that event's start, exactly as agent_get_calendar_events returned it."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["occurrence", "series"],
+                    "description": "edit of a recurring event only: this occurrence or every occurrence."
+                },
+                "remove_attendees": {
+                    "type": "string",
+                    "description": "edit only: comma-separated guest emails to remove. On edit, attendees lists guests to add."
                 },
                 "title": {
                     "type": "string",
@@ -581,7 +625,9 @@ device_control_tools = [
                     "description": "Timezone for the event (e.g., 'America/Los_Angeles', 'Europe/London'). Defaults to device timezone."
                 }
             },
-            "required": ["action", "title", "begin_time"]
+            # title and begin_time are required for draft/save only; the server
+            # validates per action (_validate_agent_calendar_event in app.py).
+            "required": ["action"]
         }
     },
     {

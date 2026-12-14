@@ -113,7 +113,14 @@ def _match_any(new_args: Dict, old_args: Dict) -> bool:
 
 def _match_calendar_save(new_args: Dict, old_args: Dict) -> bool:
     """Only a save is irreversible; drafts are previews and may repeat freely.
-    A save that follows a draft is the normal flow, not a duplicate."""
+    A save that follows a draft is the normal flow, not a duplicate.
+    An edit repeats only when it targets the same occurrence of the same event
+    (every occurrence of a series shares its event_id), with the same scope,
+    and asks for exactly the same changes."""
+    if new_args.get("action") == "edit" and old_args.get("action") == "edit":
+        return _same(new_args, old_args, "event_id", "occurrence_start", "scope",
+                     "title", "begin_time", "end_time",
+                     "description", "location", "attendees", "remove_attendees")
     if new_args.get("action") != "save" or old_args.get("action") != "save":
         return False
     return (_same(new_args, old_args, "begin_time")

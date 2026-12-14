@@ -24,7 +24,7 @@ import tool_dedupe
 import send_gate
 from about_me_tool import about_me_tools, get_app_info, get_user_data
 from screen_agent_tools import screen_agent_tools, STUCK_RECOVERY_PROMPT, agent_launch_app, agent_disable_continuous_listening, agent_set_tts_enabled, agent_close_app, agent_open_app, agent_close_other_app, cancel_pending_screen_tools, agent_log_health_data, agent_open_health_app_settings, agent_press_back, agent_get_ui, agent_peek_app, agent_click, agent_insert_text, agent_scroll, _send_tool_and_wait
-from device_control_tools import device_control_tools, RAGE_SHAKE_MODES, agent_set_alarm, agent_set_timer, agent_dismiss_alarm, agent_dismiss_timer, agent_stop_ringing, agent_snooze_rage_shake, agent_submit_bug_report, agent_dismiss_amdroid_alarm, agent_get_next_alarm, agent_delete_alarm, agent_toggle_flashlight, agent_draft_calendar_event, agent_save_calendar_event, agent_get_calendar_events, agent_dial_phone_number, agent_press_call_button, agent_set_volume
+from device_control_tools import device_control_tools, RAGE_SHAKE_MODES, agent_set_alarm, agent_set_timer, agent_dismiss_alarm, agent_dismiss_timer, agent_stop_ringing, agent_snooze_rage_shake, agent_submit_bug_report, agent_dismiss_amdroid_alarm, agent_get_next_alarm, agent_delete_alarm, agent_toggle_flashlight, agent_draft_calendar_event, agent_save_calendar_event, agent_edit_calendar_event, agent_get_calendar_events, agent_dial_phone_number, agent_press_call_button, agent_set_volume
 from screen_agent_queue import screen_agent_queue
 from autofix_trigger import schedule_autofix_trigger
 from messaging_tools import messaging_tools, add_redraft_reminder, agent_whatsapp_select_chat, agent_whatsapp_send_message, agent_whatsapp_draft_message, agent_sms_select_chat, agent_sms_draft_message, agent_sms_send_message, agent_dismiss_draft
@@ -1199,8 +1199,54 @@ async def _route_agent_app_control(args, user_id, kwargs):
         )
 
 
+# Fields an edit may change, and fields that only make sense when creating an event.
+_CALENDAR_EDIT_CHANGE_FIELDS = ('title', 'begin_time', 'end_time', 'description', 'location',
+                                'attendees', 'remove_attendees')
+_CALENDAR_CREATE_ONLY_FIELDS = ('all_day', 'recurrence', 'availability', 'access_level', 'timezone')
+
+
+def _validate_agent_calendar_event(args):
+    """Per-action validation for agent_calendar_event. The schema only requires
+    `action`, because an edit carries an event id and just the fields that change,
+    while draft/save need a title and a start time."""
+    action = args.get('action')
+    if not action:
+        return {"error": "action is required."}
+    if action != 'edit':
+        if not args.get('title'):
+            return {"error": "title is required."}
+        if not args.get('begin_time'):
+            return {"error": "begin_time is required."}
+        return None
+
+    if args.get('event_id') is None:
+        return {"error": "event_id is required for edit. Call agent_get_calendar_events first."}
+    if not args.get('occurrence_start'):
+        return {"error": "occurrence_start is required for edit."}
+    if args.get('scope') is not None and args.get('scope') not in ('occurrence', 'series'):
+        return {"error": "scope must be 'occurrence' or 'series'."}
+    # A defaulted false/empty value is not an attempt to change the field.
+    for field in _CALENDAR_CREATE_ONLY_FIELDS:
+        if args.get(field) not in (None, False, ""):
+            return {"error": f"{field} cannot be changed by edit."}
+    # An empty title is a defaulted argument, not a request to leave the event unnamed.
+    if isinstance(args.get('title'), str) and not args['title'].strip():
+        return {"error": "title cannot be empty."}
+    if not any(args.get(field) not in (None, "") for field in _CALENDAR_EDIT_CHANGE_FIELDS):
+        return {"error": "edit needs at least one field to change."}
+    return None
+
+
 async def _route_agent_calendar_event(args, user_id, kwargs):
-    """Route agent_calendar_event to draft or save based on action."""
+    """Route agent_calendar_event to draft, save or edit based on action."""
+    if args.get('action') == 'edit':
+        return await agent_edit_calendar_event(
+            args.get('event_id'), args.get('occurrence_start'), args.get('scope'),
+            args.get('title'), args.get('begin_time'), args.get('end_time'),
+            args.get('description'), args.get('location'),
+            args.get('attendees'), args.get('remove_attendees'),
+            user_id, kwargs.get('websocket'), kwargs.get('tool_result_handler'), kwargs.get('conversation_id')
+        )
     if args.get('action') == 'draft':
         return await agent_draft_calendar_event(
             args.get('title'), args.get('begin_time'), args.get('end_time'),
@@ -1827,12 +1873,7 @@ TOOL_REGISTRY = {
         "is_async": True,
         "needs_websocket": True,
         "args_mapping": lambda args, user_id, **kwargs: (args, user_id, kwargs),
-        "validation": lambda args: (
-            {"error": "action is required."} if not args.get('action') else
-            {"error": "title is required."} if not args.get('title') else
-            {"error": "begin_time is required."} if not args.get('begin_time') else
-            None
-        )
+        "validation": _validate_agent_calendar_event
     },
     "agent_get_calendar_events": {
         "function_name": "agent_get_calendar_events",
