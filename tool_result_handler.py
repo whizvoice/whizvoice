@@ -6,7 +6,7 @@ import asyncio
 import contextvars
 import logging
 import time
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,9 @@ class ToolResultHandler:
         # (2026-12-13: a send reported success 3 s after its 8 s timeout). Kept so that
         # late result can be applied instead of dropped as an "unknown request".
         self._timed_out: Dict[str, Dict[str, Any]] = {}
+        # Late results already applied: tool_use_id -> (result, at). The turn may still be about to
+        # store the timeout it got earlier; it uses this instead.
+        self._late_results: Dict[str, Tuple[Dict[str, Any], float]] = {}
         # Maps request_id to asyncio.Future
         self.pending_executions: Dict[str, asyncio.Future] = {}
         # Track creation time for cleanup
@@ -36,6 +39,14 @@ class ToolResultHandler:
         self._deadlines: Dict[str, float] = {}
         # Metadata for mapping request_id -> {tool_use_id, session_id}
         self._metadata: Dict[str, Dict[str, Optional[str]]] = {}
+        # Commands the phone never acknowledged: request_id -> (error text, seconds waited)
+        self._unconfirmed: Dict[str, Tuple[str, float]] = {}
+
+    def mark_unconfirmed(self, request_id: str, error: str, waited: float) -> None:
+        """The phone never acknowledged this command, so waiting out the tool's timeout is
+        pointless: wait_for_tool_result() returns `error` as a timeout at once. A result that
+        has already arrived still wins, and a later one is handled like any late result."""
+        self._unconfirmed[request_id] = (error, waited)
 
     def register_pending_tool(self, request_id: str, tool_name: str = "") -> None:
         """
@@ -79,8 +90,18 @@ class ToolResultHandler:
         self._deadlines[request_id] = time.monotonic() + timeout
 
         try:
+            if request_id in self._unconfirmed and not future.done():
+                error, waited = self._unconfirmed[request_id]
+                self._remember_timed_out(request_id)
+                return {
+                    "status": "timeout",
+                    "error": error,
+                    "timeout_seconds": waited,
+                    "request_id": request_id
+                }
+
             while True:
-                remaining = self._deadlines[request_id] - time.monotonic()
+                remaining =self._deadlines[request_id] - time.monotonic()
                 if remaining <= 0:
                     logger.warning(f"Timeout waiting for tool result (request_id: {request_id})")
                     self._remember_timed_out(request_id)
@@ -110,6 +131,7 @@ class ToolResultHandler:
 
         finally:
             # Clean up
+            self._unconfirmed.pop(request_id, None)
             self.pending_executions.pop(request_id, None)
             self.execution_times.pop(request_id, None)
             self._deadlines.pop(request_id, None)
@@ -135,6 +157,17 @@ class ToolResultHandler:
         if info is None or time.monotonic() - info["at"] > self.LATE_RESULT_WINDOW_SECONDS:
             return None
         return info
+
+    def remember_late_result(self, tool_use_id: str, result: Dict[str, Any]) -> None:
+        now = time.monotonic()
+        for stale in [t for t, (_, at) in self._late_results.items()
+                      if now - at > self.LATE_RESULT_WINDOW_SECONDS]:
+            del self._late_results[stale]
+        self._late_results[tool_use_id] = (result, now)
+
+    def late_result(self, tool_use_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """The real result of a tool call that timed out, if it has arrived since."""
+        return self._late_results.get(tool_use_id, (None, 0.0))[0]
 
     def extend_deadline(self, request_id: str, additional_seconds: float) -> Optional[Dict[str, Optional[str]]]:
         """
@@ -208,6 +241,7 @@ class ToolResultHandler:
 
         for request_id in to_remove:
             future = self.pending_executions.pop(request_id, None)
+            self._unconfirmed.pop(request_id, None)
             self.execution_times.pop(request_id, None)
             self._deadlines.pop(request_id, None)
             self._metadata.pop(request_id, None)

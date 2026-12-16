@@ -67,6 +67,7 @@ from database import (
     conversation_id_for,
 )
 import conversation_keys
+import device_send
 import tool_payload_ids
 from cleanup_tasks import (
     cleanup_session,
@@ -2660,11 +2661,27 @@ async def _handle_device_timeout(tool_name, tool_args, user_id, request_id, resu
             "user_id": user_id,
             "conversation_id": context.get("tracking_conversation_id") or context.get("conversation_id"),
         })
+    # The screen queue runs the next tool before handing back this timeout, so the real result may
+    # have landed already.
+    from tool_result_handler import _current_tool_use_id
+    landed = tool_result_handler.late_result(_current_tool_use_id.get())
+    if landed is not None:
+        await tool_dedupe.record_call(tool_name, tool_args, user_id, landed, request_id)
+        return landed
     if not tool_dedupe.is_guarded(tool_name):
         return result
     logger.warning(f"{tool_name} timed out with outcome unknown (device request {device_request_id})")
     await tool_dedupe.record_unconfirmed(tool_name, tool_args, user_id, request_id, device_request_id)
     return tool_dedupe.build_unknown_outcome(tool_name, result.get("timeout_seconds"))
+
+
+def prefer_late_result(tool_use_id: str, result: Any) -> Any:
+    """What a turn should store for a tool call: `result`, unless that is a timeout and the real
+    outcome has arrived since (e.g. while the turn waited for a slower parallel tool)."""
+    if not tool_dedupe.is_device_timeout(result):
+        return result
+    landed = tool_result_handler.late_result(tool_use_id)
+    return result if landed is None else landed
 
 
 async def apply_late_tool_result(tool_request_id: str, tool_result: Any) -> bool:
@@ -2685,6 +2702,9 @@ async def apply_late_tool_result(tool_request_id: str, tool_result: Any) -> bool
     stored["arrived_after_timeout"] = True
     stored["note"] = ("This is the real outcome of the call that first reported a timeout; "
                       "the phone finished after the server stopped waiting.")
+    if tool_use_id:
+        # Before anything is stored: the turn may be about to write its timeout (prefer_late_result).
+        tool_result_handler.remember_late_result(tool_use_id, stored)
     try:
         if tool_use_id and late.get("conversation_id") is not None:
             update_tool_result_in_db(
@@ -3206,6 +3226,8 @@ async def websocket_endpoint(websocket: WebSocket):
         if "device_id" in websocket.query_params:
             device_id = websocket.query_params["device_id"]
             logger.info(f"WebSocket connection with device_id={device_id}")
+        # Lets code holding only the socket tell which device it belongs to (redis_managers.device_of)
+        websocket.state.device_id = device_id
         
         # Authenticate if token is present
         user_id = None
@@ -3295,6 +3317,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 if connection_bound:
                     await register_websocket_for_conversation(origin_session_id, connection_chat_id, websocket)
                     await subscribe_to_conversation(origin_session_id, connection_chat_id, websocket)
+                    await device_send.resend_pending(connection_chat_id, websocket)
 
                 if actual_conversation_id is None:
                     # No row yet: the conversation is created on the first message
@@ -3442,6 +3465,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             # Register and subscribe so the WebSocket can receive broadcasts immediately
                             await register_websocket_for_conversation(origin_session_id, connection_chat_id, websocket)
                             await subscribe_to_conversation(origin_session_id, connection_chat_id, websocket)
+                            await device_send.resend_pending(connection_chat_id, websocket)
                     except json.JSONDecodeError:
                         # Fallback for legacy plain text messages
                         message = message_text
@@ -3458,6 +3482,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         # Pass the result to the handler which will complete the waiting Future
                         if tool_request_id:
                             success = tool_result_handler.handle_tool_result(tool_request_id, tool_result)
+                            device_send.note_ack(tool_request_id)  # a result proves the command arrived
                             if success:
                                 logger.info(f"Successfully delivered tool result for request {tool_request_id}")
                             else:
@@ -3482,9 +3507,16 @@ async def websocket_endpoint(websocket: WebSocket):
 
                         continue  # Don't process as a regular message
 
+                    # The phone received a tool command (it has not necessarily run it yet)
+                    if message_type == "tool_execution_ack":
+                        logger.info(f"Device acknowledged command {message_data.get('request_id')}")
+                        device_send.note_ack(message_data.get("request_id"))
+                        continue
+
                     # Handle tool status messages (e.g., waiting for unlock)
                     if message_type == "tool_status":
                         tool_request_id = message_data.get("request_id")
+                        device_send.note_ack(tool_request_id)
                         status = message_data.get("status", "")
                         status_message = message_data.get("message", "")
                         logger.info(f"Received tool_status: request_id={tool_request_id}, status={status}")
@@ -3726,11 +3758,28 @@ async def websocket_endpoint(websocket: WebSocket):
             pass
 
 async def register_websocket_for_conversation(session_id: str, client_chat_id: str, websocket: WebSocket):
-    """Register a WebSocket for a conversation, keyed by its client_chat_id"""
+    """Register a WebSocket for a conversation, keyed by its client_chat_id, and close the
+    connections it replaces (the same device's older ones to this chat)."""
     if redis_managers and "local_objects" in redis_managers:
-        await redis_managers["local_objects"].register_conversation_websocket(
+        replaced = await redis_managers["local_objects"].register_conversation_websocket(
             session_id, client_chat_id, websocket
         )
+        for old_websocket in replaced:
+            # In the background: closing a dead connection waits for a reply that never comes.
+            task = asyncio.create_task(_close_replaced_websocket(old_websocket))
+            _closing_websockets.add(task)
+            task.add_done_callback(_closing_websockets.discard)
+
+
+# Keeps the close tasks referenced until they finish, so they are not garbage collected.
+_closing_websockets: Set[asyncio.Task] = set()
+
+
+async def _close_replaced_websocket(websocket: WebSocket):
+    try:
+        await websocket.close(code=4001, reason="Replaced by a newer connection")
+    except Exception as e:
+        logger.info(f"Replaced WebSocket was already closed: {e}")
 
 
 async def broadcast_to_conversation_id(conversation_id: Optional[int], message_payload: dict, exclude_session: Optional[str] = None):
@@ -6272,6 +6321,7 @@ async def process_message_task(websocket, session_id, session_conversation_id, u
                     _current_session_id.set(session_id)
                     # Tool modules' tool_execution payloads carry this chat's client_chat_id
                     tool_payload_ids.current_client_chat_id.set(client_chat_id)
+                    tool_payload_ids.current_turn_request_id.set(request_id)
                     result = await execute_tool_with_queue(
                         tb.name,
                         tb.input,
@@ -6321,6 +6371,7 @@ async def process_message_task(websocket, session_id, session_conversation_id, u
                         logger.warning(f"No result for tool_use_id={tb.id}, skipping update")
                         continue
 
+                    tool_execution_results[tb.id] = prefer_late_result(tb.id, tool_execution_results[tb.id])
                     tool_updates[tb.id] = json.dumps(tool_execution_results[tb.id])
 
                     # Update database with actual result

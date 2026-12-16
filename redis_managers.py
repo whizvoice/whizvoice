@@ -18,6 +18,11 @@ class MissingTimestampError(ValueError):
     pass
 
 
+def device_of(websocket) -> Optional[str]:
+    """The device_id the connection was opened with, or None when it gave none."""
+    return getattr(getattr(websocket, "state", None), "device_id", None)
+
+
 # Server ID for multi-server deployments
 SERVER_ID = os.getenv("SERVER_ID", f"server_{os.getpid()}")
 
@@ -771,8 +776,15 @@ class LocalObjectManager:
             return conversation_ids
     
     async def register_conversation_websocket(self, session_id: str, client_chat_id: str,
-                                             websocket: WebSocket):
-        """Register a WebSocket for a conversation, keyed by its client_chat_id"""
+                                             websocket: WebSocket) -> List[WebSocket]:
+        """Register a WebSocket for a conversation, keyed by its client_chat_id.
+
+        Returns the sockets this one replaces: older connections of the same device to the same
+        chat, now unregistered, which the caller should close. Both must match: a device on two
+        chats, or two emulators cloned with one device id, must not disconnect each other.
+        """
+        replaced: List[WebSocket] = []
+        device_id = device_of(websocket)
         async with self.conversation_websockets_lock:
             async with self.session_lookup_lock:
                 if client_chat_id not in self.conversation_websockets:
@@ -785,6 +797,20 @@ class LocalObjectManager:
                     self.conversation_websockets[client_chat_id].remove(old_entry)
                     logger.info(f"Replaced old WebSocket registration for session {session_id} in conversation {client_chat_id}")
 
+                if device_id is not None:
+                    for old_entry in list(self.conversation_websockets[client_chat_id]):
+                        old_session_id, old_websocket = old_entry
+                        if old_websocket is websocket or device_of(old_websocket) != device_id:
+                            continue
+                        self.conversation_websockets[client_chat_id].remove(old_entry)
+                        old_conversations = self.session_conversations.get(old_session_id, set())
+                        old_conversations.discard(client_chat_id)
+                        if not old_conversations:
+                            self.session_conversations.pop(old_session_id, None)
+                            self.session_websocket.pop(old_session_id, None)
+                        replaced.append(old_websocket)
+                        logger.info(f"Session {session_id} replaces {old_session_id} (same device) in conversation {client_chat_id}")
+
                 # Add the new WebSocket registration
                 self.conversation_websockets[client_chat_id].append((session_id, websocket))
 
@@ -795,7 +821,16 @@ class LocalObjectManager:
 
                 # Update session -> websocket mapping
                 self.session_websocket[session_id] = websocket
-    
+        return replaced
+
+    async def newest_device_websocket(self, client_chat_id: str, device_id: str) -> Optional[WebSocket]:
+        """The device's most recent connection to this chat, or None if it has none"""
+        async with self.conversation_websockets_lock:
+            for _, websocket in reversed(self.conversation_websockets.get(client_chat_id, [])):
+                if device_of(websocket) == device_id:
+                    return websocket
+        return None
+
     async def unregister_conversation_websocket(self, session_id: str, conversation_id: Optional[str] = None):
         """Unregister a WebSocket from conversations (conversation_id is the client_chat_id key)"""
         async with self.conversation_websockets_lock:

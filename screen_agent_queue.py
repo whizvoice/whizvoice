@@ -10,12 +10,15 @@ on the same device, and different devices have independent queues.
 """
 
 import asyncio
+import contextvars
 import logging
 import uuid
 import json
 from typing import Dict, List, Any, Optional, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+
+from redis_managers import device_of
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +33,9 @@ class QueuedToolExecution:
     tool_name: str
     tool_args: Dict[str, Any]
     context: Dict[str, Any]
+    # The asking turn's contextvars (chat id, turn id, tool_use_id). Another turn's task runs this
+    # item, and without them the command would go out under that turn's chat.
+    run_context: contextvars.Context = field(default_factory=contextvars.copy_context)
     created_at: datetime = field(default_factory=datetime.utcnow)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -173,7 +179,11 @@ class ScreenAgentQueueManager:
                 from database import client_chat_id_for
                 client_chat_id = client_chat_id_for(db_conversation_id)
                 registrations = await local_mgr.get_conversation_websockets(client_chat_id) if client_chat_id else []
+                device_id = context.get("device_id")
                 for sid, ws in registrations:
+                    # Never hand this device's tool to another device that has the chat open
+                    if device_id and device_of(ws) != device_id:
+                        continue
                     if ws.client_state == WebSocketState.CONNECTED:
                         context["websocket"] = ws
                         logger.info(f"Refreshed WebSocket via conversation lookup (client_chat_id={client_chat_id}, session={sid})")
@@ -253,10 +263,13 @@ class ScreenAgentQueueManager:
                 # Refresh WebSocket if the original one disconnected
                 await self._refresh_websocket_if_stale(next_item.context)
                 # Note: user_id is already in context, passed via **context
-                result = await self._execute_tool_func(
-                    next_item.tool_name,
-                    next_item.tool_args,
-                    **next_item.context
+                result = await next_item.run_context.run(
+                    asyncio.create_task,
+                    self._execute_tool_func(
+                        next_item.tool_name,
+                        next_item.tool_args,
+                        **next_item.context
+                    )
                 )
 
             # Send result via WebSocket

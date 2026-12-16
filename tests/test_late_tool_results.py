@@ -221,6 +221,53 @@ class TestApplyLateToolResult(unittest.TestCase):
     @patch("app.tool_dedupe.resolve_unconfirmed", new_callable=AsyncMock)
     @patch("app.update_tool_results", new_callable=AsyncMock)
     @patch("app.update_tool_result_in_db", new_callable=MagicMock)
+    def test_turn_stores_the_late_result_instead_of_its_timeout(self, mock_db, mock_redis, mock_resolve):
+        # The turn can still be waiting for a slower parallel tool when the late result lands.
+        # It must not write its timeout over the real outcome afterwards.
+        asyncio.run(self.app.apply_late_tool_result("tool_aaa", {"status": "success", "success": True}))
+
+        unknown = self.app.tool_dedupe.build_unknown_outcome("agent_send_message", 8.0)
+        stored = self.app.prefer_late_result("toolu_1", unknown)
+        self.assertEqual(stored["status"], "success")
+        self.assertTrue(stored["arrived_after_timeout"])
+
+    @patch("app.tool_dedupe.resolve_unconfirmed", new_callable=AsyncMock)
+    @patch("app.update_tool_results", new_callable=AsyncMock)
+    @patch("app.update_tool_result_in_db", new_callable=MagicMock)
+    def test_late_result_does_not_replace_a_real_one(self, mock_db, mock_redis, mock_resolve):
+        # One tool can send two commands; the second one's real result stands.
+        asyncio.run(self.app.apply_late_tool_result("tool_aaa", {"status": "error", "error": "x"}))
+        real = {"status": "success", "success": True}
+        self.assertIs(self.app.prefer_late_result("toolu_1", real), real)
+
+    def test_timeout_stands_when_nothing_arrived(self):
+        self.assertIs(self.app.prefer_late_result("toolu_1", TIMEOUT), TIMEOUT)
+
+    @patch("app.tool_dedupe.record_call", new_callable=AsyncMock)
+    @patch("app.tool_dedupe.record_unconfirmed", new_callable=AsyncMock)
+    @patch("app.update_tool_results", new_callable=AsyncMock)
+    def test_result_that_landed_before_the_timeout_was_handled(self, mock_redis, mock_unconfirmed, mock_record):
+        # The screen queue runs the next tool before it hands back this one's timeout, so the real
+        # result can land first. Recording "unknown" then would block a retry for nothing.
+        from tool_result_handler import _current_tool_use_id
+
+        async def scenario():
+            _current_tool_use_id.set("toolu_1")
+            await self.app.apply_late_tool_result("tool_aaa", {"status": "success", "success": True})
+            return await self.app._handle_device_timeout(
+                "agent_send_message", dict(SEND_ARGS), "user_1", "req_1", dict(TIMEOUT), {})
+
+        self.handler._timed_out["tool_aaa"] = {
+            "tool_use_id": "toolu_1", "session_id": "sess_1", "at": self.handler._timed_out["tool_aaa"]["at"]}
+        result = asyncio.run(scenario())
+
+        self.assertEqual(result["status"], "success")
+        mock_unconfirmed.assert_not_awaited()
+        mock_record.assert_awaited_once()
+
+    @patch("app.tool_dedupe.resolve_unconfirmed", new_callable=AsyncMock)
+    @patch("app.update_tool_results", new_callable=AsyncMock)
+    @patch("app.update_tool_result_in_db", new_callable=MagicMock)
     def test_result_for_a_request_that_never_timed_out_is_ignored(self, mock_db, mock_redis, mock_resolve):
         applied = asyncio.run(self.app.apply_late_tool_result("tool_zzz", {"status": "success"}))
 
