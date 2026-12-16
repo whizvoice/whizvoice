@@ -8,9 +8,12 @@ rather than UI automation via the accessibility service. They are faster and mor
 import logging
 import json
 import uuid
+from datetime import datetime
 from typing import Optional
 
+from preferences import get_user_timezone
 from tool_payload_ids import tool_payload_chat_ids
+from device_send import send_tool_to_device
 
 logger = logging.getLogger(__name__)
 
@@ -39,12 +42,11 @@ async def _send_device_tool(tool_name: str, params: dict, user_id: str = None,
         **tool_payload_chat_ids(conversation_id),
     }
 
-    try:
-        await websocket.send_text(json.dumps(tool_execution_message))
-        logger.info(f"Successfully sent {tool_name} command")
-    except Exception as e:
-        logger.error(f"Failed to send WebSocket message for {tool_name}: {e}")
-        return {"status": "error", "error": f"Failed to send command to device: {e}", "success": False}
+    send_error = await send_tool_to_device(websocket, tool_execution_message, tool_name)
+    if send_error:
+        logger.error(f"Failed to send WebSocket message for {tool_name}: {send_error}")
+        return {"status": "error", "error": f"Failed to send command to device: {send_error}", "success": False}
+    logger.info(f"Successfully sent {tool_name} command")
 
     if tool_result_handler:
         try:
@@ -69,8 +71,73 @@ async def agent_set_alarm(hour: int, minute: int, label: str = None,
     params = {"hour": hour, "minute": minute}
     if label:
         params["label"] = label
-    return await _send_device_tool(
+    result = await _send_device_tool(
         "agent_set_alarm", params, user_id, websocket, tool_result_handler, conversation_id
+    )
+    if isinstance(result, dict) and result.get("success"):
+        result["reminder"] = _alarm_am_pm_reminder(hour, minute, _user_local_now(user_id))
+    return result
+
+
+def _user_local_now(user_id: Optional[str]) -> Optional[datetime]:
+    """Current time in the user's timezone, or None if it can't be determined."""
+    if not user_id:
+        return None
+    try:
+        success, user_tz = get_user_timezone(user_id)
+        return datetime.now(user_tz) if success else None
+    except Exception as e:
+        logger.warning(f"Could not get local time for alarm reminder (user {user_id}): {e}")
+        return None
+
+
+def _format_12h(hour: int, minute: int) -> str:
+    return f"{hour % 12 or 12}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
+
+
+def _format_wait(minutes: int) -> str:
+    hours, mins = divmod(minutes, 60)
+    if hours and mins:
+        return f"{hours}h {mins}m"
+    return f"{hours}h" if hours else f"{mins}m"
+
+
+def _alarm_am_pm_reminder(hour: int, minute: int, now: Optional[datetime] = None) -> str:
+    """Post-set nudge to re-check the AM/PM rules from the agent_set_alarm description.
+
+    When the user's local time is known, the comparison is done here rather than left
+    to the model: the result says how far away the alarm is and whether the other
+    AM/PM reading of the same clock time would have come sooner.
+    """
+    set_time = _format_12h(hour, minute)
+    am_pm = set_time[-2:]
+    timing = ""
+    if now is not None:
+        wait = (hour * 60 + minute - (now.hour * 60 + now.minute)) % 1440 or 1440
+        other_wait = (wait - 720) % 1440 or 1440
+        other_time = _format_12h((hour + 12) % 24, minute)
+        timing = (
+            f" The user's current local time is {_format_12h(now.hour, now.minute)}, "
+            f"so this alarm rings in {_format_wait(wait)}. If the user asked for a relative time "
+            f"('in 15 minutes', 'in an hour'), it must ring that long from now; if "
+            f"{_format_wait(wait)} is not what they asked for, the alarm is WRONG."
+        )
+        if other_wait < wait:
+            timing += (
+                f" WARNING: {other_time} would come sooner (in {_format_wait(other_wait)}). "
+                f"Unless the user explicitly said {am_pm}, used a leading zero / 24-hour phrasing, "
+                f"or said 'wake me up AT' a bare clock time, {set_time} is WRONG and {other_time} "
+                "is what they meant."
+            )
+        else:
+            timing += f" That is the soonest reading of this clock time ({other_time} would be later)."
+    return (
+        f"This alarm was set for {set_time}.{timing} Double-check that against the "
+        "AM/PM DISAMBIGUATION rules: if the user did not say AM or PM, the alarm must be the "
+        "interpretation that comes soonest after the current time (unless they used a leading "
+        "zero / 24-hour phrasing, or wake-up context meaning the morning). If the AM/PM is wrong, "
+        "fix it now: agent_delete_alarm this alarm, then agent_set_alarm with the correct hour. "
+        f"Either way, tell the user the alarm time including {am_pm} so they can correct it."
     )
 
 
@@ -237,6 +304,53 @@ async def agent_save_calendar_event(title: str, begin_time: str, end_time: str =
     )
 
 
+async def agent_edit_calendar_event(event_id, occurrence_start: str, scope: str = None,
+                                    title: str = None, begin_time: str = None, end_time: str = None,
+                                    description: str = None, location: str = None,
+                                    attendees: str = None, remove_attendees: str = None,
+                                    user_id: str = None, websocket=None,
+                                    tool_result_handler=None, conversation_id: str = None) -> dict:
+    """Change an existing calendar event. Only the fields given are sent, so the
+    device leaves everything else as it is. On an edit, `attendees` means guests
+    to add, which the device takes as `add_attendees`."""
+    params = {"event_id": event_id, "occurrence_start": occurrence_start}
+    optional = {
+        "scope": scope,
+        "title": title,
+        "begin_time": begin_time,
+        "end_time": end_time,
+        "description": description,
+        "location": location,
+        "add_attendees": attendees,
+        "remove_attendees": remove_attendees,
+    }
+    params.update({key: value for key, value in optional.items() if value is not None})
+    return await _send_device_tool(
+        "agent_edit_calendar_event", params, user_id, websocket, tool_result_handler, conversation_id,
+        timeout=30.0
+    )
+
+
+async def agent_get_calendar_events(start_time: str = None, end_time: str = None,
+                                    query: str = None, max_results: int = None,
+                                    user_id: str = None, websocket=None,
+                                    tool_result_handler=None, conversation_id: str = None) -> dict:
+    """Read events from the device's calendars for a time window."""
+    params = {}
+    if start_time:
+        params["start_time"] = start_time
+    if end_time:
+        params["end_time"] = end_time
+    if query:
+        params["query"] = query
+    if max_results:
+        params["max_results"] = max_results
+    return await _send_device_tool(
+        "agent_get_calendar_events", params, user_id, websocket, tool_result_handler, conversation_id,
+        timeout=30.0
+    )
+
+
 # ========== Phone ==========
 
 async def agent_dial_phone_number(phone_number: str, user_id: str = None, websocket=None,
@@ -257,7 +371,9 @@ async def agent_press_call_button(expected_number: str = None, user_id: str = No
         params["expected_number"] = expected_number
     return await _send_device_tool(
         "agent_press_call_button", params,
-        user_id, websocket, tool_result_handler, conversation_id
+        user_id, websocket, tool_result_handler, conversation_id,
+        # The device waits for the in-call screen to settle, taps Speaker, then confirms it reads on.
+        timeout=15.0
     )
 
 
@@ -307,7 +423,7 @@ device_control_tools = [
     {
         "type": "custom",
         "name": "agent_set_alarm",
-        "description": "Set an alarm on the user's Android device. Use this when the user asks to set an alarm, wake-up alarm, etc. Use the current date and time (already provided in your context, or via get_current_datetime) to calculate the time the alarm needs to be set for. AM/PM DISAMBIGUATION: if the user gives a time without AM or PM (e.g. '5 30', 'five thirty'), choose whichever interpretation comes soonest in the future relative to the current time (at 3 PM, '5 30' means 5:30 PM; at 11 PM, '6 30' means 6:30 AM). Exceptions: a leading zero or 24-hour phrasing ('05:30', 'oh five thirty', 'seventeen thirty') is already 24-hour time, so use it literally; and wake-up context ('wake me up at 5 30') means the morning. State the resolved AM/PM after setting the alarm so the user can correct it. If the user asks you to set an alarm for a relative time less than three minutes from now, use agent_set_timer instead so that it's more accurate.",
+        "description": "Set an alarm on the user's Android device. Use this when the user asks to set an alarm, wake-up alarm, etc. Use the current date and time (already provided in your context) to calculate the time the alarm needs to be set for. AM/PM DISAMBIGUATION: if the user gives a time without AM or PM (e.g. '5 30', 'five thirty'), choose whichever interpretation comes soonest in the future relative to the current time (at 3 PM, '5 30' means 5:30 PM; at 11 PM, '6 30' means 6:30 AM). Exceptions: a leading zero or 24-hour phrasing ('05:30', 'oh five thirty', 'seventeen thirty') is already 24-hour time, so use it literally; and wake-up context with a bare clock time ('wake me up at 5 30') means the morning. RELATIVE TIMES ('wake me up in 15 minutes') are never ambiguous: add the duration to the current time. Under three minutes from now, use agent_set_timer instead. After setting, state the resolved AM/PM so the user can correct it.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -438,14 +554,31 @@ device_control_tools = [
     {
         "type": "custom",
         "name": "agent_calendar_event",
-        "description": "Draft or save a calendar event. Use action 'draft' to open the calendar app pre-filled with event details — after drafting, ask the user to confirm, then call again with action 'save'. Use action 'save' to save the event directly to the device calendar and dismiss the draft UI. Pass the same event params for both calls. NEVER use a fake or example email for guests. Use get_contact_preference to find email addresses. Guests can ONLY be invited by email, not phone number.",
+        "description": "Draft or save a calendar event. Use action 'draft' to open the calendar app pre-filled with event details — after drafting, ask the user to confirm, then call again with action 'save'. Use action 'save' to save the event directly to the device calendar and dismiss the draft UI. Pass the same event params for both calls. NEVER use a fake or example email for guests. Use get_contact_preference to find email addresses. Guests can ONLY be invited by email, not phone number. Use action 'edit' to change an existing event: first call agent_get_calendar_events, then pass that event's event_id and start (as occurrence_start) plus only the fields that change. Before calling edit, say the change back (old to new) and wait for a yes. If the event is recurring, pass scope: ask the user if they have not said whether they mean just this one or every one, name it in the confirm, and for 'series' say it changes all of them including past ones. Changing 'from this one onwards' is not supported.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["draft", "save"],
-                    "description": "Whether to draft (preview) or save the calendar event"
+                    "enum": ["draft", "save", "edit"],
+                    "description": "draft (preview) or save a new event, or edit an existing one"
+                },
+                "event_id": {
+                    "type": "integer",
+                    "description": "edit only: event_id from agent_get_calendar_events."
+                },
+                "occurrence_start": {
+                    "type": "string",
+                    "description": "edit only: that event's start, exactly as agent_get_calendar_events returned it."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["occurrence", "series"],
+                    "description": "edit of a recurring event only: this occurrence or every occurrence."
+                },
+                "remove_attendees": {
+                    "type": "string",
+                    "description": "edit only: comma-separated guest emails to remove. On edit, attendees lists guests to add."
                 },
                 "title": {
                     "type": "string",
@@ -494,7 +627,36 @@ device_control_tools = [
                     "description": "Timezone for the event (e.g., 'America/Los_Angeles', 'Europe/London'). Defaults to device timezone."
                 }
             },
-            "required": ["action", "title", "begin_time"]
+            # title and begin_time are required for draft/save only; the server
+            # validates per action (_validate_agent_calendar_event in app.py).
+            "required": ["action"]
+        }
+    },
+    {
+        "type": "custom",
+        "name": "agent_get_calendar_events",
+        "description": "Read events from the calendars on the user's phone. Use this when the user asks what is on their calendar or schedule, when their next meeting is, whether they are free at some time, or for details of an existing event (time, location, notes). Read-only: it does not create or change events. Returns events in start-time order with times in the phone's local timezone; recurring events are expanded into individual occurrences, and declined or cancelled events are left out. With no arguments it returns the next 7 days starting now. It only sees calendars that are synced to the phone and shown in its calendar app, so a very recent change made elsewhere may not appear yet.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "start_time": {
+                    "type": "string",
+                    "description": "Start of the time window in ISO 8601 format in the user's local timezone (e.g., '2025-01-15T00:00:00'), or a date ('2025-01-15'). Defaults to now."
+                },
+                "end_time": {
+                    "type": "string",
+                    "description": "End of the time window in ISO 8601 format in the user's local timezone, or a date ('2025-01-15', which includes that whole day). Defaults to 7 days after start_time. For a single day, pass the same date as start_time and end_time."
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional text to filter by; only events whose title, location or description contains it (case-insensitive) are returned. When searching for a specific event, also widen the time window."
+                },
+                "max_results": {
+                    "type": "integer",
+                    "description": "Maximum number of events to return (default 25, maximum 100). The result has truncated=true when more events matched."
+                }
+            },
+            "required": []
         }
     },
     {

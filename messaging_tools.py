@@ -9,9 +9,25 @@ import asyncio
 from typing import Optional, Dict, Any
 
 from tool_payload_ids import tool_payload_chat_ids
+from device_send import send_tool_to_device
+from send_gate import DRAFT_TOOLS
 
 # Configure logging
 logger = logging.getLogger(__name__)
+
+# Added to every successful draft result. The system prompt already says to act rather than ask,
+# but on "make it more polite" the model still proposed wording in chat instead of redrafting.
+REDRAFT_REMINDER = (
+    "If the user asks for changes, call the draft tool again with the changes right away "
+    "so the user can review them. DO NOT propose changes in chat."
+)
+
+
+def add_redraft_reminder(tool_name: str, result: Any) -> Any:
+    """Attach REDRAFT_REMINDER to a successful draft tool result; anything else is returned as is."""
+    if tool_name in DRAFT_TOOLS and isinstance(result, dict) and result.get("success") is True:
+        result["reminder"] = REDRAFT_REMINDER
+    return result
 
 async def agent_whatsapp_select_chat(chat_name: str, user_id: str = None, websocket = None,
                                tool_result_handler = None, conversation_id: str = None) -> dict:
@@ -43,6 +59,7 @@ async def agent_whatsapp_select_chat(chat_name: str, user_id: str = None, websoc
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 10.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_whatsapp_select_chat",
@@ -51,22 +68,21 @@ async def agent_whatsapp_select_chat(chat_name: str, user_id: str = None, websoc
                 "chat_name": chat_name
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending WhatsApp select chat message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_whatsapp_select_chat command for '{chat_name}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending WhatsApp select chat message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_whatsapp_select_chat")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_whatsapp_select_chat command for '{chat_name}'")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -76,7 +92,7 @@ async def agent_whatsapp_select_chat(chat_name: str, user_id: str = None, websoc
                 # Wait for tool result with timeout (10 seconds for accessibility operations)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=10.0
+                    timeout=timeout
                 )
 
                 logger.info(f"WhatsApp chat selection result for {tool_request_id}: {result}")
@@ -153,37 +169,35 @@ async def agent_whatsapp_draft_message(message: str, chat_name: str, user_id: st
         if chat_name is not None:
             params["chat_name"] = chat_name
 
+        # Longer budget if chat_name provided (may need to navigate first)
+        timeout = 25.0 if chat_name else 5.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_whatsapp_draft_message",
             "request_id": tool_request_id,
             "params": params,
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending WhatsApp draft message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_whatsapp_draft_message command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending WhatsApp draft message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_whatsapp_draft_message")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_whatsapp_draft_message command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
             logger.info(f"Waiting for WhatsApp message draft result from Android device (request_id: {tool_request_id})")
 
             try:
-                # Wait for tool result with timeout
-                # Use longer timeout if chat_name provided (may need to navigate first)
-                timeout = 25.0 if chat_name else 5.0
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
                     timeout=timeout
@@ -245,7 +259,10 @@ async def agent_whatsapp_send_message(message: str, user_id: str = None, websock
                 "success": False
             }
 
-        # Create the WebSocket message for the Android app
+        # Create the WebSocket message for the Android app.
+        # 15 s like the other press-and-verify tools: the phone keeps 3 s in reserve, and
+        # sends measured up to 5.2 s normally and 11.3 s once (2026-12-13, sent twice).
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_whatsapp_send_message",
@@ -254,22 +271,21 @@ async def agent_whatsapp_send_message(message: str, user_id: str = None, websock
                 "message": message
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending WhatsApp send message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_whatsapp_send_message command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending WhatsApp send message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_whatsapp_send_message")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_whatsapp_send_message command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -279,7 +295,7 @@ async def agent_whatsapp_send_message(message: str, user_id: str = None, websock
                 # Wait for tool result with timeout
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=8.0
+                    timeout=timeout
                 )
 
                 logger.info(f"WhatsApp message send result for {tool_request_id}: {result}")
@@ -340,6 +356,7 @@ async def agent_sms_select_chat(contact_name: str, user_id: str = None, websocke
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 10.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_sms_select_chat",
@@ -348,22 +365,21 @@ async def agent_sms_select_chat(contact_name: str, user_id: str = None, websocke
                 "contact_name": contact_name
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending SMS select chat message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_sms_select_chat command for '{contact_name}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending SMS select chat message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_sms_select_chat")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_sms_select_chat command for '{contact_name}'")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -373,7 +389,7 @@ async def agent_sms_select_chat(contact_name: str, user_id: str = None, websocke
                 # Wait for tool result with timeout (10 seconds for accessibility operations)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=10.0
+                    timeout=timeout
                 )
 
                 logger.info(f"SMS chat selection result for {tool_request_id}: {result}")
@@ -445,37 +461,35 @@ async def agent_sms_draft_message(message: str, contact_name: str, user_id: str 
         if contact_name:
             params["contact_name"] = contact_name
 
+        # Longer budget if contact_name provided (may need to navigate first)
+        timeout = 25.0 if contact_name else 5.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_sms_draft_message",
             "request_id": tool_request_id,
             "params": params,
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending SMS draft message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_sms_draft_message command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending SMS draft message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_sms_draft_message")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_sms_draft_message command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
             logger.info(f"Waiting for SMS draft message result from Android device (request_id: {tool_request_id})")
 
             try:
-                # Wait for tool result with timeout
-                # Use longer timeout if contact_name provided (may need to navigate first)
-                timeout = 25.0 if contact_name else 5.0
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
                     timeout=timeout
@@ -536,7 +550,8 @@ async def agent_sms_send_message(message: str, user_id: str = None, websocket = 
                 "success": False
             }
 
-        # Create the WebSocket message for the Android app
+        # Create the WebSocket message for the Android app (15 s: see agent_whatsapp_send_message)
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_sms_send_message",
@@ -545,32 +560,31 @@ async def agent_sms_send_message(message: str, user_id: str = None, websocket = 
                 "message": message
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending SMS send message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_sms_send_message command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending SMS send message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_sms_send_message")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_sms_send_message command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
             logger.info(f"Waiting for SMS send message result from Android device (request_id: {tool_request_id})")
 
             try:
-                # Wait for tool result with timeout (8 seconds for send operation)
+                # Wait for tool result with timeout
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=8.0
+                    timeout=timeout
                 )
 
                 logger.info(f"SMS send message result for {tool_request_id}: {result}")
@@ -617,35 +631,35 @@ async def agent_dismiss_draft(user_id: str = None, websocket = None,
         tool_request_id = f"tool_{uuid.uuid4().hex[:8]}"
 
         if websocket:
+            timeout = 5.0
             tool_execution_message = {
                 "type": "tool_execution",
                 "tool": "agent_dismiss_draft",
                 "request_id": tool_request_id,
                 "params": {},
                 "conversation_id": conversation_id,
+                "budget_ms": int(timeout * 1000),
                 **tool_payload_chat_ids(conversation_id),
             }
 
             if tool_result_handler:
                 tool_result_handler.register_pending_tool(tool_request_id, "agent_dismiss_draft")
 
-            try:
-                message_json = json.dumps(tool_execution_message)
-                logger.debug(f"Sending dismiss draft command to Android: {tool_execution_message}")
-                await websocket.send_text(message_json)
-                logger.info(f"Successfully sent agent_dismiss_draft command")
-            except Exception as e:
-                logger.error(f"Failed to send WebSocket message: {str(e)}")
+            logger.debug(f"Sending dismiss draft command to Android: {tool_execution_message}")
+            send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_dismiss_draft")
+            if send_error:
+                logger.error(f"Failed to send WebSocket message: {send_error}")
                 return {
-                    "error": f"Failed to send dismiss command to device: {str(e)}",
+                    "error": f"Failed to send dismiss command to device: {send_error}",
                     "success": False
                 }
+            logger.info(f"Successfully sent agent_dismiss_draft command")
 
             if tool_result_handler:
                 try:
                     result = await tool_result_handler.wait_for_tool_result(
                         request_id=tool_request_id,
-                        timeout=5.0
+                        timeout=timeout
                     )
                     logger.info(f"Dismiss draft result for {tool_request_id}: {result}")
                     return result
@@ -701,14 +715,13 @@ messaging_tools = [
     {
         "type": "custom",
         "name": "agent_draft_message",
-        "description": "Draft a message and show it in an overlay for user review. Three modes: (1) WhatsApp — set app='whatsapp' and provide contact_name; the app will be opened and navigated to that chat automatically. (2) SMS / Google Messages — set app='sms' and provide contact_name; same auto-navigation. (3) Generic — omit app to draft into whatever app is currently in the foreground (Signal, Telegram, Discord, Slack, brightwheel, any compose field, etc.); does NOT open or switch apps, just uses the current one and does not need contact_name. You MUST use this BEFORE sending any message, so the user can review and confirm. The message appears in an overlay. If editing a previously drafted message, you MUST provide previous_text to show tracked changes (deletions in red strikethrough, additions in blue). If the message or the contact name is unclear, draft anyway with your best guess (look up the closest contact with get_contact_preference); the user sees both on screen and can correct them.",
+        "description": "Draft a message and show it in an overlay for user review. Three modes: (1) WhatsApp — set app='whatsapp' and provide contact_name; the app will be opened and navigated to that chat automatically. (2) SMS / Google Messages — set app='sms' and provide contact_name; same auto-navigation. (3) Any other app (Signal, Telegram, Discord, Slack, brightwheel, any compose field, etc.): Whiz does not find the chat for you and contact_name is not used. First open the app and navigate to the right chat yourself (agent_launch_app, agent_get_ui, agent_click), then call this, passing the app's name in app. If app is omitted the draft goes to the app currently in front; if that is Whiz the call fails and tells you to open or name the app. The result's drafted_in_app says where the draft is. When you redraft with previous_text, the draft stays in that same app and chat automatically. You MUST use this BEFORE sending any message, so the user can review and confirm. The message appears in an overlay. If editing a previously drafted message, you MUST provide previous_text to show tracked changes (deletions in red strikethrough, additions in blue). If the message or the contact name is unclear, draft anyway with your best guess (look up the closest contact with get_contact_preference); the user sees both on screen and can correct them.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "app": {
                     "type": "string",
-                    "enum": ["whatsapp", "sms"],
-                    "description": "Optional. Set to 'whatsapp' or 'sms' to open that messaging app and navigate to a chat. Omit to draft into the app currently in the foreground."
+                    "description": "Optional. 'whatsapp' or 'sms' opens that app and navigates to contact_name's chat. Any other app name (e.g. 'signal', 'telegram', 'slack') opens that app and drafts in the chat it is showing. Omit to draft in the app currently in front."
                 },
                 "message": {
                     "type": "string",
@@ -716,7 +729,7 @@ messaging_tools = [
                 },
                 "contact_name": {
                     "type": "string",
-                    "description": "The name, phone number, or contact of the recipient. Required when app is 'whatsapp' or 'sms' so the tool can navigate to that chat. Not needed (and ignored) when app is omitted."
+                    "description": "The name, phone number, or contact of the recipient. Required when app is 'whatsapp' or 'sms' so the tool can navigate to that chat. Not needed (and ignored) for any other app or when app is omitted."
                 },
                 "previous_text": {
                     "type": "string",
@@ -729,14 +742,14 @@ messaging_tools = [
     {
         "type": "custom",
         "name": "agent_send_message",
-        "description": "Send a previously drafted message. When app is 'whatsapp' or 'sms', opens that messaging app if needed and taps its send button. When app is omitted, taps the send button in whatever app is currently in the foreground (works for Signal, Telegram, Discord, Slack, and any other compose field). IMPORTANT: You MUST have already: 1) Drafted the message (agent_draft_message), 2) Received explicit user confirmation that they are ready to send. If the result contains suggest_import or suggest_update_preferred_app, follow its instruction after confirming the send.",
+        "description": "Send a previously drafted message. When app is 'whatsapp' or 'sms', opens that messaging app if needed and taps its send button. When app is omitted, sends in the app and chat the draft was made in (drafted_in_app), bringing it back to the front if needed (works for Signal, Telegram, Discord, Slack, and any other compose field). If that app is now showing a different chat, nothing is sent and the error says which chat is showing. IMPORTANT: You MUST have already: 1) Drafted the message (agent_draft_message), 2) Received explicit user confirmation that they are ready to send. If the result contains suggest_import or suggest_update_preferred_app, follow its instruction after confirming the send.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "app": {
                     "type": "string",
                     "enum": ["whatsapp", "sms"],
-                    "description": "Optional. Set to 'whatsapp' or 'sms' to send via that messaging app. Omit to send in the app currently in the foreground."
+                    "description": "Optional. Set to 'whatsapp' or 'sms' to send via that messaging app. Omit to send in the app the draft was made in."
                 },
                 "message": {
                     "type": "string",

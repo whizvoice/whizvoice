@@ -9,6 +9,10 @@ from typing import Optional
 
 current_client_chat_id: contextvars.ContextVar = contextvars.ContextVar("current_client_chat_id", default=None)
 
+# request_id of the user message being answered. Sent with each device command (device_send.py), so
+# the phone can refuse a command of a turn the user cancelled while it was offline.
+current_turn_request_id: contextvars.ContextVar = contextvars.ContextVar("current_turn_request_id", default=None)
+
 
 def chat_ids_for_conversation(conversation_id: Optional[int], client_chat_id: Optional[str] = None) -> dict:
     """{"client_chat_id"} for a payload carrying `conversation_id`.

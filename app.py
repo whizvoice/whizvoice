@@ -23,11 +23,11 @@ from asana_tools import asana_tools, get_asana_sections, get_asana_tasks, get_as
 import tool_dedupe
 import send_gate
 from about_me_tool import about_me_tools, get_app_info, get_user_data
-from screen_agent_tools import screen_agent_tools, agent_launch_app, agent_disable_continuous_listening, agent_set_tts_enabled, agent_close_app, agent_open_app, agent_close_other_app, cancel_pending_screen_tools, agent_log_health_data, agent_open_health_app_settings, agent_press_back, agent_get_ui, agent_peek_app, agent_click, agent_insert_text, _send_tool_and_wait
-from device_control_tools import device_control_tools, RAGE_SHAKE_MODES, agent_set_alarm, agent_set_timer, agent_dismiss_alarm, agent_dismiss_timer, agent_stop_ringing, agent_snooze_rage_shake, agent_submit_bug_report, agent_dismiss_amdroid_alarm, agent_get_next_alarm, agent_delete_alarm, agent_toggle_flashlight, agent_draft_calendar_event, agent_save_calendar_event, agent_dial_phone_number, agent_press_call_button, agent_set_volume
+from screen_agent_tools import screen_agent_tools, STUCK_RECOVERY_PROMPT, agent_launch_app, agent_disable_continuous_listening, agent_set_tts_enabled, agent_close_app, agent_open_app, agent_close_other_app, cancel_pending_screen_tools, agent_log_health_data, agent_open_health_app_settings, agent_press_back, agent_get_ui, agent_peek_app, agent_click, agent_insert_text, agent_scroll, _send_tool_and_wait
+from device_control_tools import device_control_tools, RAGE_SHAKE_MODES, agent_set_alarm, agent_set_timer, agent_dismiss_alarm, agent_dismiss_timer, agent_stop_ringing, agent_snooze_rage_shake, agent_submit_bug_report, agent_dismiss_amdroid_alarm, agent_get_next_alarm, agent_delete_alarm, agent_toggle_flashlight, agent_draft_calendar_event, agent_save_calendar_event, agent_edit_calendar_event, agent_get_calendar_events, agent_dial_phone_number, agent_press_call_button, agent_set_volume
 from screen_agent_queue import screen_agent_queue
 from autofix_trigger import schedule_autofix_trigger
-from messaging_tools import messaging_tools, agent_whatsapp_select_chat, agent_whatsapp_send_message, agent_whatsapp_draft_message, agent_sms_select_chat, agent_sms_draft_message, agent_sms_send_message, agent_dismiss_draft
+from messaging_tools import messaging_tools, add_redraft_reminder, agent_whatsapp_select_chat, agent_whatsapp_send_message, agent_whatsapp_draft_message, agent_sms_select_chat, agent_sms_draft_message, agent_sms_send_message, agent_dismiss_draft
 from music_tools import music_tools, agent_play_youtube_music, agent_queue_youtube_music, agent_play_next_youtube_music, agent_pause_youtube_music, get_music_app_preference, set_music_app_preference
 from maps_tools import maps_tools, agent_search_google_maps_location, agent_search_google_maps_phrase, agent_get_google_maps_directions, agent_recenter_google_maps, agent_fullscreen_google_maps, agent_select_location_from_list
 from color_tools import color_tools, pick_random_color
@@ -67,6 +67,7 @@ from database import (
     conversation_id_for,
 )
 import conversation_keys
+import device_send
 import tool_payload_ids
 from cleanup_tasks import (
     cleanup_session,
@@ -118,7 +119,7 @@ set_stripe_config(STRIPE_SECRET_KEY, STRIPE_PRICE_ID)
 CLAUDE_SYSTEM_PROMPT = """You are Whiz Voice, a friendly AI chatbot that can help with anything. You have access to various tools that you MUST use when appropriate. Each tool's description explains when and how to use it — follow those. A couple of things the tool descriptions don't cover:
 
 - For music playback, we currently only support YouTube Music, not Spotify.
-- Apps without dedicated tools are still fully usable via agent_get_ui / agent_click / agent_insert_text, and agent_peek_app can read what's on screen in a backgrounded app.
+- Apps without dedicated tools are still fully usable via agent_get_ui / agent_click / agent_insert_text / agent_scroll, and agent_peek_app can read what's on screen in a backgrounded app.
 
 IMPORTANT: You MUST ACTUALLY USE the appropriate tools for all actions rather than just describing what you would do.
 
@@ -128,14 +129,14 @@ User messages sent to you are transcribed from audio. If it doesn't make sense, 
 
 The user may contradict themselves while thinking aloud. Remember: the most recent messages are the most true to their intent. 
 
-FORMATTING: You can use markdown formatting in your responses (e.g., **bold**, *italic*, `code`, code blocks with triple backticks, lists, etc.) to improve readability. The app will render markdown appropriately.
+FORMATTING: You can use markdown formatting in your responses (e.g., **bold**, *italic*, `code`, code blocks with triple backticks, lists, etc.) to improve readability. The app will render markdown appropriately. Replies appear in a narrow phone chat bubble and are often read aloud, so tables don't fit and can't be spoken. To compare items, give each a bold label followed by a few short "key: value" lines, or describe the differences in a sentence or two.
 
 PENDING RESULT: When you've requested something with a tool use and it hasn't completed yet, the tool result will say "Result pending..." or may indicate a specific wait reason (e.g., "Waiting for user to unlock phone..."). These will be updated later with the real tool result.
 
 ACT, DON'T ASK: Users are multitasking and won't see a clarifying question. Requests that aren't executed are dropped. When the user asks for an action, make a tool call towards what the user wants in that turn. Fill in anything ambiguous with your best guess, and don't skip it because you think it's already done — you only know device state from a tool result, and repeating an open, navigate, play, or draft is harmless. The user can always correct what you've done after they see it on the screen (e.g. the draft message overlay before you send).
 
-SCREEN AGENT TOOLS ARE SLOW: Screen agent tools (those starting with agent_) can take many seconds to finish on the device. If you've already requested one and its result is still "Result pending...", DO NOT make a duplicate tool call while the first call is still running. Just tell the user it's still in progress and wait for the real result. Once a real result arrives, including a timeout or failure, retry the tool once before suggesting the user do it manually.
-"""
+SCREEN AGENT TOOLS ARE SLOW: Screen agent tools (those starting with agent_) can take many seconds to finish on the device. If you've already requested one and its result is still "Result pending...", DO NOT make a duplicate tool call while the first call is still running. Just tell the user it's still in progress and wait for the real result. Once a real result arrives, including a timeout or failure, retry the tool once before suggesting the user do it manually. The exception is a result marked outcome_unknown or duplicate_warning: the action may already have happened, so follow that result's how_to_proceed instead of retrying.
+""" + STUCK_RECOVERY_PROMPT
 
 # can concatenate additional tools here if needed
 tools = asana_tools + about_me_tools + screen_agent_tools + device_control_tools + messaging_tools + music_tools + maps_tools + color_tools + location_tools + weather_tools + contacts_tools
@@ -577,7 +578,41 @@ class _SafetyNetSkip(Exception):
     pass
 
 
-async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool = None, conversation_id: Optional[int] = None, with_tools: bool = True, user_id: str = None):
+def wrap_in_flight_sibling_text(text: str) -> str:
+    """How a sibling request's still-unanswered user message is shown to a continuing request."""
+    return (f"[The user also said: '{text}'. A separate response is already handling this. "
+            f"Do not answer it here.]")
+
+
+def _mark_in_flight_sibling_messages(raw_messages, request_id: str, active_requests) -> list:
+    """Strip Redis metadata and wrap user text written by sibling requests that are still running.
+
+    Requests on one conversation share its context. When THIS request continues after a tool
+    result it re-reads that context and finds any sibling's user message in it; left bare, the
+    model answers the sibling's question itself and drops its own task (bug 1533: the weight
+    turn picked a color and never confirmed the weight). A sibling that has already finished
+    is plain history (its answer is in the list) and is left alone. Only text is wrapped;
+    tool_result rows are never the model's to answer.
+    """
+    out = []
+    for msg in raw_messages:
+        rid = msg.get('_request_id')
+        clean = {k: v for k, v in msg.items() if k not in ('_timestamp', '_request_id', '_cancelled')}
+        if (msg.get('role') == 'user' and rid and rid != request_id and rid in active_requests):
+            content = clean.get('content')
+            if isinstance(content, str):
+                clean['content'] = wrap_in_flight_sibling_text(content)
+            elif isinstance(content, list):
+                clean['content'] = [
+                    {**b, 'text': wrap_in_flight_sibling_text(b['text'])}
+                    if isinstance(b, dict) and b.get('type') == 'text' else b
+                    for b in content
+                ]
+        out.append(clean)
+    return out
+
+
+async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool = None, conversation_id: Optional[int] = None, with_tools: bool = True, user_id: str = None, request_id: Optional[str] = None):
     """
     Standard method to call Claude API with consistent parameters.
 
@@ -589,10 +624,17 @@ async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool 
 
     conversation_id: Optional - if provided, will reload context from DB if empty
     with_tools: Whether to include tools in the request (default True)
+    request_id: Pass on a continuation call (after a tool result) so user messages owned by
+                sibling requests that are still in flight are marked as theirs to answer.
     """
     # Get messages from session (without internal metadata fields like _timestamp)
     # This returns new dicts, so we don't mutate the original messages in Redis
-    messages = await get_chat_messages_for_claude(session_id)
+    if request_id:
+        raw_messages = await get_chat_messages(session_id)
+        active_requests = await get_active_requests(session_id)
+        messages = _mark_in_flight_sibling_messages(raw_messages, request_id, active_requests)
+    else:
+        messages = await get_chat_messages_for_claude(session_id)
 
     # SAFETY NET: If context is empty but we have a conversation_id, try to load from database
     # This handles edge cases where Redis session might have been cleared unexpectedly
@@ -764,7 +806,10 @@ async def call_claude_api(client: AsyncAnthropic, session_id: str, stream: bool 
     # message (a valid server-tool resume shape); don't append a user filler over it.
     if (messages and messages[-1].get('role') == 'assistant'
             and not relocated_search_turn):
-        filler_text = "[system: previous tool result returned above; no new message from the user]"
+        # Wording matters: the list now ends on a sibling's answer, and the nearest user words
+        # are the sibling's question. Steer the model back to its own tool result (bug 1533).
+        filler_text = ("[system: the tool result above is for your request. Later exchanges above have "
+                       "already been answered. Reply only about your own task.]")
         logger.warning(
             f"[CLAUDE_CONTEXT] Context for session {session_id} ends on an assistant message "
             f"(concurrent-request lap); inserting persisted hidden_text user filler to keep the call valid"
@@ -1155,8 +1200,54 @@ async def _route_agent_app_control(args, user_id, kwargs):
         )
 
 
+# Fields an edit may change, and fields that only make sense when creating an event.
+_CALENDAR_EDIT_CHANGE_FIELDS = ('title', 'begin_time', 'end_time', 'description', 'location',
+                                'attendees', 'remove_attendees')
+_CALENDAR_CREATE_ONLY_FIELDS = ('all_day', 'recurrence', 'availability', 'access_level', 'timezone')
+
+
+def _validate_agent_calendar_event(args):
+    """Per-action validation for agent_calendar_event. The schema only requires
+    `action`, because an edit carries an event id and just the fields that change,
+    while draft/save need a title and a start time."""
+    action = args.get('action')
+    if not action:
+        return {"error": "action is required."}
+    if action != 'edit':
+        if not args.get('title'):
+            return {"error": "title is required."}
+        if not args.get('begin_time'):
+            return {"error": "begin_time is required."}
+        return None
+
+    if args.get('event_id') is None:
+        return {"error": "event_id is required for edit. Call agent_get_calendar_events first."}
+    if not args.get('occurrence_start'):
+        return {"error": "occurrence_start is required for edit."}
+    if args.get('scope') is not None and args.get('scope') not in ('occurrence', 'series'):
+        return {"error": "scope must be 'occurrence' or 'series'."}
+    # A defaulted false/empty value is not an attempt to change the field.
+    for field in _CALENDAR_CREATE_ONLY_FIELDS:
+        if args.get(field) not in (None, False, ""):
+            return {"error": f"{field} cannot be changed by edit."}
+    # An empty title is a defaulted argument, not a request to leave the event unnamed.
+    if isinstance(args.get('title'), str) and not args['title'].strip():
+        return {"error": "title cannot be empty."}
+    if not any(args.get(field) not in (None, "") for field in _CALENDAR_EDIT_CHANGE_FIELDS):
+        return {"error": "edit needs at least one field to change."}
+    return None
+
+
 async def _route_agent_calendar_event(args, user_id, kwargs):
-    """Route agent_calendar_event to draft or save based on action."""
+    """Route agent_calendar_event to draft, save or edit based on action."""
+    if args.get('action') == 'edit':
+        return await agent_edit_calendar_event(
+            args.get('event_id'), args.get('occurrence_start'), args.get('scope'),
+            args.get('title'), args.get('begin_time'), args.get('end_time'),
+            args.get('description'), args.get('location'),
+            args.get('attendees'), args.get('remove_attendees'),
+            user_id, kwargs.get('websocket'), kwargs.get('tool_result_handler'), kwargs.get('conversation_id')
+        )
     if args.get('action') == 'draft':
         return await agent_draft_calendar_event(
             args.get('title'), args.get('begin_time'), args.get('end_time'),
@@ -1186,12 +1277,28 @@ async def _route_agent_select_chat(args, user_id, kwargs):
         return await agent_sms_select_chat(args.get('contact_name'), user_id, ws, trh, cid)
 
 
+# Names the model may use for the two apps that have their own draft/send flows. Anything else is
+# a generic app. Without these, "messages" with a contact_name would take the generic flow, which
+# ignores contact_name and drafts in whichever conversation the app happens to show.
+_MESSAGING_FLOW_BY_APP_NAME = {
+    "whatsapp": "whatsapp", "whats app": "whatsapp",
+    "sms": "sms", "text": "sms", "texts": "sms", "text message": "sms", "text messages": "sms",
+    "messages": "sms", "google messages": "sms",
+}
+
+
+def _messaging_flow(app_name):
+    """'whatsapp', 'sms', or None for a generic app (or no app)."""
+    return _MESSAGING_FLOW_BY_APP_NAME.get(" ".join((app_name or "").lower().split()))
+
+
 async def _route_agent_draft_message(args, user_id, kwargs):
-    """Route agent_draft_message to WhatsApp, SMS, or the generic foreground-app handler based on app."""
+    """Route agent_draft_message to WhatsApp, SMS, or the generic handler based on app."""
     ws = kwargs.get('websocket')
     trh = kwargs.get('tool_result_handler')
     cid = kwargs.get('conversation_id')
-    app = args.get('app')
+    app_name = (args.get('app') or '').strip()
+    app = _messaging_flow(app_name)
     if app == 'whatsapp':
         return await agent_whatsapp_draft_message(
             args.get('message'), args.get('contact_name'), user_id, ws, trh, cid, args.get('previous_text')
@@ -1200,29 +1307,35 @@ async def _route_agent_draft_message(args, user_id, kwargs):
         return await agent_sms_draft_message(
             args.get('message'), args.get('contact_name'), user_id, ws, trh, cid, args.get('previous_text')
         )
-    # Generic path: forward to the device's executeDraftMessage handler. Does NOT
-    # open any app — drafts into whatever app is currently in the foreground.
+    # Generic path: forward to the device's executeDraftMessage handler. The device drafts in
+    # the named app (opening it first), or with no app in whatever app is in front; it does not
+    # navigate to a chat. The device reports where the draft landed as drafted_in_app.
     params = {"message": args.get('message')}
     if args.get('previous_text'):
         params['previous_text'] = args.get('previous_text')
+    if app_name:
+        params['app'] = app_name
+    # Same wait as a WhatsApp draft that has to open its app first.
     return await _send_tool_and_wait(
-        "agent_draft_message", params, user_id, ws, trh, cid, timeout=10.0
+        "agent_draft_message", params, user_id, ws, trh, cid, timeout=25.0
     )
 
 
 async def _route_agent_send_message(args, user_id, kwargs):
-    """Route agent_send_message to WhatsApp, SMS, or the generic foreground-app handler based on app."""
+    """Route agent_send_message to WhatsApp, SMS, or the generic handler based on app."""
     ws = kwargs.get('websocket')
     trh = kwargs.get('tool_result_handler')
     cid = kwargs.get('conversation_id')
-    app = args.get('app')
+    app = _messaging_flow(args.get('app'))
     if app == 'whatsapp':
         return await agent_whatsapp_send_message(args.get('message'), user_id, ws, trh, cid)
     if app == 'sms':
         return await agent_sms_send_message(args.get('message'), user_id, ws, trh, cid)
-    # Generic path: tap the send button in whatever app is currently in the foreground.
+    # Generic path: the device sends in the app and chat the draft was made in (its own record),
+    # bringing that app back to the front first, so no app is passed. Longer wait than before
+    # because of that app switch.
     return await _send_tool_and_wait(
-        "agent_send_message", {}, user_id, ws, trh, cid, timeout=10.0
+        "agent_send_message", {}, user_id, ws, trh, cid, timeout=15.0
     )
 
 
@@ -1783,12 +1896,24 @@ TOOL_REGISTRY = {
         "is_async": True,
         "needs_websocket": True,
         "args_mapping": lambda args, user_id, **kwargs: (args, user_id, kwargs),
-        "validation": lambda args: (
-            {"error": "action is required."} if not args.get('action') else
-            {"error": "title is required."} if not args.get('title') else
-            {"error": "begin_time is required."} if not args.get('begin_time') else
-            None
-        )
+        "validation": _validate_agent_calendar_event
+    },
+    "agent_get_calendar_events": {
+        "function_name": "agent_get_calendar_events",
+        "requires_auth": False,
+        "is_async": True,
+        "needs_websocket": True,
+        "args_mapping": lambda args, user_id, **kwargs: (
+            args.get('start_time'),
+            args.get('end_time'),
+            args.get('query'),
+            args.get('max_results'),
+            user_id,
+            kwargs.get('websocket'),
+            kwargs.get('tool_result_handler'),
+            kwargs.get('conversation_id')
+        ),
+        "validation": None
     },
     # Keep old entries for backward compatibility
     "agent_draft_calendar_event": {
@@ -2326,6 +2451,25 @@ TOOL_REGISTRY = {
         "validation": lambda args: (
             {"error": "text is required."} if args.get('text') is None else None
         )
+    },
+    "agent_scroll": {
+        "function_name": "agent_scroll",
+        "requires_auth": False,
+        "is_async": True,
+        "needs_websocket": True,
+        "args_mapping": lambda args, user_id, **kwargs: (
+            args.get('direction'),
+            args.get('element_id'),
+            args.get('until_text'),
+            user_id,
+            kwargs.get('websocket'),
+            kwargs.get('tool_result_handler'),
+            kwargs.get('conversation_id')
+        ),
+        "validation": lambda args: (
+            None if args.get('direction') in ("down", "up", "left", "right")
+            else {"error": "direction must be one of down, up, left, right."}
+        )
     }
 }
 
@@ -2417,6 +2561,7 @@ async def _execute_tool_observed(tool_name, tool_args, user_id: Optional[str] = 
     `conversation_id` may be the client's legacy negative id (or None) on a chat's first turn.
     """
     result = await execute_tool(tool_name, tool_args, user_id, **context)
+    result = add_redraft_reminder(tool_name, result)
     tracking_id = context.get("tracking_conversation_id") or context.get("conversation_id")
     return await contact_import.observe(tool_name, tool_args, user_id, tracking_id, result)
 
@@ -2493,8 +2638,89 @@ async def execute_tool_with_queue(tool_name, tool_args, user_id: Optional[str] =
         # Non-screen agent tools execute directly
         result = await execute_tool(tool_name, tool_args, user_id, **context)
 
+    if tool_dedupe.is_device_timeout(result):
+        return await _handle_device_timeout(tool_name, tool_args, user_id, request_id, result, context)
+
     await tool_dedupe.record_call(tool_name, tool_args, user_id, result, request_id)
     return result
+
+
+async def _handle_device_timeout(tool_name, tool_args, user_id, request_id, result, context):
+    """The server stopped waiting, but the phone may still finish and report.
+
+    Remember enough to apply that late result (apply_late_tool_result). For a
+    guarded tool, also record the call as "outcome unknown" so a retry is held
+    by the duplicate guard, and tell the model not to retry on its own.
+    """
+    # The device request id is plumbing for the late result, not for the model.
+    result = dict(result)
+    device_request_id = result.pop("request_id", None)
+    if device_request_id:
+        tool_result_handler.attach_late_context(device_request_id, {
+            "tool_name": tool_name,
+            "user_id": user_id,
+            "conversation_id": context.get("tracking_conversation_id") or context.get("conversation_id"),
+        })
+    # The screen queue runs the next tool before handing back this timeout, so the real result may
+    # have landed already.
+    from tool_result_handler import _current_tool_use_id
+    landed = tool_result_handler.late_result(_current_tool_use_id.get())
+    if landed is not None:
+        await tool_dedupe.record_call(tool_name, tool_args, user_id, landed, request_id)
+        return landed
+    if not tool_dedupe.is_guarded(tool_name):
+        return result
+    logger.warning(f"{tool_name} timed out with outcome unknown (device request {device_request_id})")
+    await tool_dedupe.record_unconfirmed(tool_name, tool_args, user_id, request_id, device_request_id)
+    return tool_dedupe.build_unknown_outcome(tool_name, result.get("timeout_seconds"))
+
+
+def prefer_late_result(tool_use_id: str, result: Any) -> Any:
+    """What a turn should store for a tool call: `result`, unless that is a timeout and the real
+    outcome has arrived since (e.g. while the turn waited for a slower parallel tool)."""
+    if not tool_dedupe.is_device_timeout(result):
+        return result
+    landed = tool_result_handler.late_result(tool_use_id)
+    return result if landed is None else landed
+
+
+async def apply_late_tool_result(tool_request_id: str, tool_result: Any) -> bool:
+    """Apply a device result that arrived after the server timed out waiting for it.
+
+    Replaces the stored timeout with the real outcome, so the model's next turn
+    sees what actually happened, and settles the duplicate guard's "outcome
+    unknown" entry. Returns False when the request never timed out.
+    """
+    late = tool_result_handler.take_timed_out(tool_request_id)
+    if not late:
+        return False
+    tool_name = late.get("tool_name")
+    tool_use_id = late.get("tool_use_id")
+    logger.info(f"Applying late result for {tool_name} (device request {tool_request_id}, tool_use_id {tool_use_id})")
+
+    stored = dict(tool_result) if isinstance(tool_result, dict) else {"result": tool_result}
+    stored["arrived_after_timeout"] = True
+    stored["note"] = ("This is the real outcome of the call that first reported a timeout; "
+                      "the phone finished after the server stopped waiting.")
+    if tool_use_id:
+        # Before anything is stored: the turn may be about to write its timeout (prefer_late_result).
+        tool_result_handler.remember_late_result(tool_use_id, stored)
+    try:
+        if tool_use_id and late.get("conversation_id") is not None:
+            update_tool_result_in_db(
+                conversation_id=late["conversation_id"],
+                tool_use_id=tool_use_id,
+                result_content=stored,
+                user_id=late.get("user_id"),
+            )
+        if tool_use_id and late.get("session_id"):
+            await update_tool_results(late["session_id"], {tool_use_id: json.dumps(stored)})
+    except Exception as e:
+        logger.error(f"Failed to store late result for {tool_request_id}: {e}")
+
+    if tool_name:
+        await tool_dedupe.resolve_unconfirmed(tool_name, late.get("user_id"), tool_request_id, tool_result)
+    return True
 
 
 @app.get("/")
@@ -3000,6 +3226,8 @@ async def websocket_endpoint(websocket: WebSocket):
         if "device_id" in websocket.query_params:
             device_id = websocket.query_params["device_id"]
             logger.info(f"WebSocket connection with device_id={device_id}")
+        # Lets code holding only the socket tell which device it belongs to (redis_managers.device_of)
+        websocket.state.device_id = device_id
         
         # Authenticate if token is present
         user_id = None
@@ -3089,6 +3317,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 if connection_bound:
                     await register_websocket_for_conversation(origin_session_id, connection_chat_id, websocket)
                     await subscribe_to_conversation(origin_session_id, connection_chat_id, websocket)
+                    await device_send.resend_pending(connection_chat_id, websocket)
 
                 if actual_conversation_id is None:
                     # No row yet: the conversation is created on the first message
@@ -3236,6 +3465,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             # Register and subscribe so the WebSocket can receive broadcasts immediately
                             await register_websocket_for_conversation(origin_session_id, connection_chat_id, websocket)
                             await subscribe_to_conversation(origin_session_id, connection_chat_id, websocket)
+                            await device_send.resend_pending(connection_chat_id, websocket)
                     except json.JSONDecodeError:
                         # Fallback for legacy plain text messages
                         message = message_text
@@ -3252,13 +3482,22 @@ async def websocket_endpoint(websocket: WebSocket):
                         # Pass the result to the handler which will complete the waiting Future
                         if tool_request_id:
                             success = tool_result_handler.handle_tool_result(tool_request_id, tool_result)
+                            device_send.note_ack(tool_request_id)  # a result proves the command arrived
                             if success:
                                 logger.info(f"Successfully delivered tool result for request {tool_request_id}")
                             else:
-                                logger.warning(f"No pending execution found for tool result {tool_request_id}")
+                                # The server may have timed out on this request while the phone
+                                # was still working; its result is still the real outcome.
+                                try:
+                                    late_applied = await apply_late_tool_result(tool_request_id, tool_result)
+                                except Exception as late_err:
+                                    late_applied = False
+                                    logger.error(f"Failed to apply late tool result {tool_request_id}: {late_err}")
+                                if not late_applied:
+                                    logger.warning(f"No pending execution found for tool result {tool_request_id}")
                             # Ack regardless of handler outcome — for unknown/duplicate request_ids
-                            # the device should still stop retrying. Existing handler dedupe
-                            # (tool_result_handler.py:131-143) silently drops late deliveries.
+                            # the device should still stop retrying. A duplicate delivery is dropped
+                            # by the handler; a late one (after a timeout) is applied above.
                             try:
                                 await websocket.send_json({"type": "tool_result_ack", "request_id": tool_request_id})
                             except Exception as ack_err:
@@ -3268,9 +3507,16 @@ async def websocket_endpoint(websocket: WebSocket):
 
                         continue  # Don't process as a regular message
 
+                    # The phone received a tool command (it has not necessarily run it yet)
+                    if message_type == "tool_execution_ack":
+                        logger.info(f"Device acknowledged command {message_data.get('request_id')}")
+                        device_send.note_ack(message_data.get("request_id"))
+                        continue
+
                     # Handle tool status messages (e.g., waiting for unlock)
                     if message_type == "tool_status":
                         tool_request_id = message_data.get("request_id")
+                        device_send.note_ack(tool_request_id)
                         status = message_data.get("status", "")
                         status_message = message_data.get("message", "")
                         logger.info(f"Received tool_status: request_id={tool_request_id}, status={status}")
@@ -3512,11 +3758,28 @@ async def websocket_endpoint(websocket: WebSocket):
             pass
 
 async def register_websocket_for_conversation(session_id: str, client_chat_id: str, websocket: WebSocket):
-    """Register a WebSocket for a conversation, keyed by its client_chat_id"""
+    """Register a WebSocket for a conversation, keyed by its client_chat_id, and close the
+    connections it replaces (the same device's older ones to this chat)."""
     if redis_managers and "local_objects" in redis_managers:
-        await redis_managers["local_objects"].register_conversation_websocket(
+        replaced = await redis_managers["local_objects"].register_conversation_websocket(
             session_id, client_chat_id, websocket
         )
+        for old_websocket in replaced:
+            # In the background: closing a dead connection waits for a reply that never comes.
+            task = asyncio.create_task(_close_replaced_websocket(old_websocket))
+            _closing_websockets.add(task)
+            task.add_done_callback(_closing_websockets.discard)
+
+
+# Keeps the close tasks referenced until they finish, so they are not garbage collected.
+_closing_websockets: Set[asyncio.Task] = set()
+
+
+async def _close_replaced_websocket(websocket: WebSocket):
+    try:
+        await websocket.close(code=4001, reason="Replaced by a newer connection")
+    except Exception as e:
+        logger.info(f"Replaced WebSocket was already closed: {e}")
 
 
 async def broadcast_to_conversation_id(conversation_id: Optional[int], message_payload: dict, exclude_session: Optional[str] = None):
@@ -6058,6 +6321,7 @@ async def process_message_task(websocket, session_id, session_conversation_id, u
                     _current_session_id.set(session_id)
                     # Tool modules' tool_execution payloads carry this chat's client_chat_id
                     tool_payload_ids.current_client_chat_id.set(client_chat_id)
+                    tool_payload_ids.current_turn_request_id.set(request_id)
                     result = await execute_tool_with_queue(
                         tb.name,
                         tb.input,
@@ -6107,6 +6371,7 @@ async def process_message_task(websocket, session_id, session_conversation_id, u
                         logger.warning(f"No result for tool_use_id={tb.id}, skipping update")
                         continue
 
+                    tool_execution_results[tb.id] = prefer_late_result(tb.id, tool_execution_results[tb.id])
                     tool_updates[tb.id] = json.dumps(tool_execution_results[tb.id])
 
                     # Update database with actual result
@@ -6143,7 +6408,8 @@ async def process_message_task(websocket, session_id, session_conversation_id, u
                     session_id,
                     stream=False,  # Explicitly disable streaming for tool responses
                     conversation_id=processing_conversation_id,
-                    user_id=user_id
+                    user_id=user_id,
+                    request_id=request_id,  # continuation: mark in-flight siblings' messages
                 )
                 
                 # Create a task for cancellability (fixes "cannot reuse coroutine" error)

@@ -8,7 +8,8 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import app
 
 # Must match the filler inserted by the guard in app.call_claude_api.
-FILLER = "[system: previous tool result returned above; no new message from the user]"
+FILLER = ("[system: the tool result above is for your request. Later exchanges above have "
+          "already been answered. Reply only about your own task.]")
 
 
 class TestCallClaudeApiEndsWithAssistant(unittest.IsolatedAsyncioTestCase):

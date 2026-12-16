@@ -28,6 +28,13 @@ class FakeRedis:
         for member in [m for m, s in z.items() if min_score <= s <= max_score]:
             del z[member]
 
+    async def zrem(self, key, *members):
+        if self.fail:
+            raise RuntimeError("redis down")
+        z = self.zsets.get(key, {})
+        for member in members:
+            z.pop(member, None)
+
     async def zrangebyscore(self, key, min_score, max_score):
         if self.fail:
             raise RuntimeError("redis down")
@@ -261,6 +268,40 @@ class TestGuardedMutatingTools(unittest.TestCase):
         self.assertDistinct("agent_calendar_event",
                             {"action": "draft", "title": "Dentist", "begin_time": "2026-11-02T14:00:00"},
                             {"action": "save", "title": "Dentist", "begin_time": "2026-11-02T14:00:00"})
+
+    def test_calendar_edit_same_event_and_changes_is_duplicate(self):
+        self.assertDuplicate("agent_calendar_event",
+                             {"action": "edit", "event_id": 42, "scope": "occurrence",
+                              "begin_time": "2026-12-14T10:00:00"})
+
+    def test_calendar_edit_different_change_is_distinct(self):
+        self.assertDistinct("agent_calendar_event",
+                            {"action": "edit", "event_id": 42, "begin_time": "2026-12-14T10:00:00"},
+                            {"action": "edit", "event_id": 42, "begin_time": "2026-12-14T11:00:00"})
+
+    def test_calendar_edit_different_scope_is_distinct(self):
+        self.assertDistinct("agent_calendar_event",
+                            {"action": "edit", "event_id": 42, "scope": "occurrence", "title": "X"},
+                            {"action": "edit", "event_id": 42, "scope": "series", "title": "X"})
+
+    def test_calendar_edit_different_event_is_distinct(self):
+        self.assertDistinct("agent_calendar_event",
+                            {"action": "edit", "event_id": 42, "title": "X"},
+                            {"action": "edit", "event_id": 43, "title": "X"})
+
+    def test_calendar_edit_different_occurrence_of_same_series_is_distinct(self):
+        # Every occurrence of a series shares the series' event_id.
+        self.assertDistinct("agent_calendar_event",
+                            {"action": "edit", "event_id": 7, "occurrence_start": "2026-12-14T09:00",
+                             "scope": "occurrence", "title": "Planning"},
+                            {"action": "edit", "event_id": 7, "occurrence_start": "2026-12-15T09:00",
+                             "scope": "occurrence", "title": "Planning"})
+
+    def test_calendar_edit_after_save_is_not_duplicate(self):
+        self.assertDistinct("agent_calendar_event",
+                            {"action": "save", "title": "Dentist", "begin_time": "2026-11-02T14:00:00"},
+                            {"action": "edit", "event_id": 42, "title": "Dentist",
+                             "begin_time": "2026-11-02T14:00:00"})
 
     # --- music: only queueing stacks up; play/play_next are retries or intent ---
     def test_queue_same_query_is_duplicate(self):
