@@ -271,8 +271,11 @@ def _succeeded(result: Any) -> bool:
 
 
 async def record_call(tool_name: str, tool_args: Dict, user_id: str,
-                      result: Any, request_id: Optional[str]) -> None:
-    """Record a successful guarded call. Never raises."""
+                      result: Any, request_id: Optional[str],
+                      confirmed: bool = False) -> None:
+    """Record a successful guarded call. `confirmed` marks one that ran with
+    confirm_duplicate, which only changes the wording of a later warning.
+    Never raises."""
     if not is_guarded(tool_name) or not user_id or _redis_client is None:
         return
     if not _succeeded(result):
@@ -284,6 +287,7 @@ async def record_call(tool_name: str, tool_args: Dict, user_id: str,
             "result_summary": GUARDS[tool_name]["summarizer"](result),
             "ts": now,
             "request_id": request_id,
+            "confirmed": bool(confirmed),
         })
         key = _key(tool_name, user_id)
         await _redis_client.zadd(key, {entry: now})
@@ -314,6 +318,8 @@ async def record_unconfirmed(tool_name: str, tool_args: Dict, user_id: str,
             "request_id": request_id,
             "outcome": "unknown",
             "device_request_id": device_request_id,
+            # build_unknown_outcome tells the model about this one directly.
+            "shown": True,
         })
         key = _key(tool_name, user_id)
         await _redis_client.zadd(key, {entry: now})
@@ -370,9 +376,18 @@ def build_unknown_outcome(tool_name: str, timeout_seconds: Any) -> Dict:
 
 
 async def find_recent_similar(tool_name: str, tool_args: Dict,
-                              user_id: str) -> Optional[Dict]:
+                              user_id: str, confirmed: bool = False) -> Optional[Dict]:
     """Return the most recent similar call within the window that succeeded or
     whose outcome is still unknown (device timeout), or None.
+
+    Every match returned here is about to be shown to a model in a warning, so
+    it is marked "shown". A call carrying confirm_duplicate (confirmed=True) is
+    held only by matches nobody has been shown yet: the flag answers the
+    warnings already given, not a call that landed since. That is what stops
+    two concurrent requests each confirming the same repeat (2026-12-15: two
+    identical Asana tasks two seconds apart, both through the bypass) while
+    still letting a deliberate third copy through — the held request has now
+    seen the second one and can confirm again.
     Never raises — on any failure the caller proceeds with normal execution."""
     if not is_guarded(tool_name) or not user_id or _redis_client is None:
         return None
@@ -381,14 +396,33 @@ async def find_recent_similar(tool_name: str, tool_args: Dict,
         key = _key(tool_name, user_id)
         raw = await _redis_client.zrangebyscore(key, now - WINDOW_SECONDS, now)
         matcher = GUARDS[tool_name]["matcher"]
+        matches = []
         for item in reversed(raw[-_MAX_ENTRIES_SCANNED:]):
             entry = json.loads(item)
+            if confirmed and entry.get("shown"):
+                continue
             if matcher(tool_args, entry.get("args", {})):
-                return entry
-        return None
+                matches.append((item, entry))
+        if not matches:
+            return None
     except Exception as e:
         logger.warning(f"tool_dedupe.find_recent_similar failed for {tool_name}: {e}")
         return None
+    await _mark_shown(key, matches)
+    return matches[0][1]
+
+
+async def _mark_shown(key: str, matches) -> None:
+    """Flag entries as having been shown in a warning. Never raises: an entry
+    left unmarked only costs a later confirmed call one extra warning."""
+    for item, entry in matches:
+        if entry.get("shown"):
+            continue
+        try:
+            await _redis_client.zrem(key, item)
+            await _redis_client.zadd(key, {json.dumps({**entry, "shown": True}): entry.get("ts", time.time())})
+        except Exception as e:
+            logger.warning(f"tool_dedupe._mark_shown failed for {key}: {e}")
 
 
 def build_duplicate_warning(tool_name: str, entry: Dict, now: float) -> Dict:
@@ -414,6 +448,30 @@ def build_duplicate_warning(tool_name: str, entry: Dict, now: float) -> Dict:
                 f"Tell the user you could not confirm the {noun} and that they should check. "
                 f"Only if the user asks you to try again, call {tool_name} with "
                 f"confirm_duplicate=true and it will run."
+            ),
+        }
+    if entry.get("confirmed"):
+        # The repeat was already confirmed and done once, most likely by a
+        # concurrent request acting on the same user message.
+        return {
+            "duplicate_warning": True,
+            "executed": False,
+            "message": (
+                f"NOT EXECUTED. This {noun} was already {verb} again {seconds_ago} seconds "
+                f"ago with confirm_duplicate=true, shown below. Another request in this "
+                f"conversation handled the same repeat while you were working, so the "
+                f"{noun} the user asked for already exists."
+            ),
+            "seconds_ago": seconds_ago,
+            "existing_call": {
+                "args": entry.get("args"),
+                "result": entry.get("result_summary"),
+            },
+            "how_to_proceed": (
+                f"Almost always: do not call {tool_name} again. Tell the user the {noun} "
+                f"was {verb}, referring to the existing one above. Only if the user "
+                f"explicitly wants yet another {noun} on top of that one, call "
+                f"{tool_name} again with confirm_duplicate=true and it will run."
             ),
         }
     return {

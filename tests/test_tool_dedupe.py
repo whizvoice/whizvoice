@@ -146,6 +146,88 @@ class TestToolDedupe(unittest.TestCase):
         self.assertIn("confirm_duplicate", warning["how_to_proceed"])
 
 
+class TestConfirmedDuplicates(unittest.TestCase):
+    """confirm_duplicate lets one deliberate repeat through; it must not let two
+    concurrent requests each confirm the same repeat (2026-12-15: two requests
+    both confirmed "Figure out volume control..." two seconds apart)."""
+
+    ARGS = {"name": "Figure out volume control when nothing else is playing",
+            "parent_task_gid": "1203811075811301"}
+
+    def setUp(self):
+        self.redis = FakeRedis()
+        tool_dedupe.init_redis_client(self.redis)
+
+    def record(self, confirmed):
+        asyncio.run(tool_dedupe.record_call(
+            "get_new_asana_task_id", dict(self.ARGS), "u1",
+            {"gid": "111", "name": self.ARGS["name"]}, "r1", confirmed=confirmed))
+
+    def find(self, confirmed):
+        return asyncio.run(tool_dedupe.find_recent_similar(
+            "get_new_asana_task_id", dict(self.ARGS), "u1", confirmed=confirmed))
+
+    def test_confirmed_call_passes_once_the_original_was_shown(self):
+        self.record(confirmed=False)
+        self.assertIsNotNone(self.find(confirmed=False))  # the warning
+        self.assertIsNone(self.find(confirmed=True))
+
+    def test_confirmed_call_is_held_by_a_call_nobody_was_shown(self):
+        self.record(confirmed=False)
+        self.assertIsNone(self.find(confirmed=False) and None)  # both requests warned
+        self.record(confirmed=True)  # request A confirms and creates
+        hit = self.find(confirmed=True)  # request B confirms
+        self.assertIsNotNone(hit)
+        self.assertTrue(hit["confirmed"])
+
+    def test_third_copy_goes_through_after_the_second_was_shown(self):
+        self.record(confirmed=False)
+        self.find(confirmed=False)
+        self.record(confirmed=True)
+        self.assertIsNotNone(self.find(confirmed=True))  # held once, now shown
+        self.assertIsNone(self.find(confirmed=True))     # confirming again runs
+
+    def test_each_confirmed_copy_holds_exactly_one_later_confirm(self):
+        """Confirmed calls pair up: one runs, the next is held by it and uses it
+        up, the one after runs, the one after that is held again."""
+        self.record(confirmed=False)
+        self.find(confirmed=False)
+        self.assertIsNone(self.find(confirmed=True))     # 1st confirm runs
+        self.record(confirmed=True)
+        self.assertIsNotNone(self.find(confirmed=True))  # 2nd held, uses up the 1st
+        self.assertIsNone(self.find(confirmed=True))     # 3rd runs
+        self.record(confirmed=True)
+        self.assertIsNotNone(self.find(confirmed=True))  # 4th held, uses up the 3rd
+        self.assertIsNone(self.find(confirmed=True))     # 5th runs
+
+    def test_unconfirmed_call_still_matches_a_shown_call(self):
+        self.record(confirmed=True)
+        self.assertIsNotNone(self.find(confirmed=False))
+        self.assertIsNotNone(self.find(confirmed=False))
+
+    def test_unconfirmed_warning_marks_every_match_shown(self):
+        self.record(confirmed=False)
+        self.record(confirmed=True)
+        self.find(confirmed=False)
+        self.assertIsNone(self.find(confirmed=True))
+
+    def test_timed_out_call_counts_as_shown(self):
+        asyncio.run(tool_dedupe.record_unconfirmed(
+            "get_new_asana_task_id", dict(self.ARGS), "u1", "r1", "dev1"))
+        self.assertIsNone(self.find(confirmed=True))
+        self.assertIsNotNone(self.find(confirmed=False))
+
+    def test_warning_for_confirmed_entry_discourages_but_allows_another(self):
+        self.record(confirmed=True)
+        warning = tool_dedupe.build_duplicate_warning(
+            "get_new_asana_task_id", self.find(confirmed=True), 1e12)
+        self.assertTrue(warning["duplicate_warning"])
+        self.assertFalse(warning["executed"])
+        self.assertEqual(warning["existing_call"]["result"]["gid"], "111")
+        self.assertIn("do not call", warning["how_to_proceed"])
+        self.assertIn("confirm_duplicate=true", warning["how_to_proceed"])
+
+
 class TestGuardedMutatingTools(unittest.TestCase):
     """Each externally visible, non-idempotent tool gets its own matcher."""
 

@@ -2602,20 +2602,26 @@ async def execute_tool_with_queue(tool_name, tool_args, user_id: Optional[str] =
     # each decide on the same mutation before either result exists in shared
     # context. The model decides on stale context; we re-check here, where the
     # earlier call's result is already committed. See tool_dedupe for rationale.
+    confirmed = False
     if tool_dedupe.is_guarded(tool_name):
         confirmed = bool(tool_args.get("confirm_duplicate"))
         # Never forward the guard flag to the tool function itself.
         tool_args = {k: v for k, v in tool_args.items() if k != "confirm_duplicate"}
+        # confirm_duplicate gets past the calls a warning has already shown,
+        # but not past one that landed since: that is two concurrent requests
+        # each confirming the same repeat. Confirming again then runs.
+        recent = await tool_dedupe.find_recent_similar(
+            tool_name, tool_args, user_id, confirmed=confirmed)
+        if recent:
+            logger.info(
+                f"Duplicate guard triggered for {tool_name}"
+                f"{' despite confirm_duplicate' if confirmed else ''}: similar "
+                f"{'confirmed ' if recent.get('confirmed') else ''}call from "
+                f"request {recent.get('request_id')} at {recent.get('ts')}"
+            )
+            return tool_dedupe.build_duplicate_warning(tool_name, recent, time.time())
         if confirmed:
             logger.info(f"Duplicate guard bypassed by confirm_duplicate for {tool_name}")
-        else:
-            recent = await tool_dedupe.find_recent_similar(tool_name, tool_args, user_id)
-            if recent:
-                logger.info(
-                    f"Duplicate guard triggered for {tool_name}: similar call from "
-                    f"request {recent.get('request_id')} at {recent.get('ts')}"
-                )
-                return tool_dedupe.build_duplicate_warning(tool_name, recent, time.time())
 
     # Check if this is a screen agent tool that needs queuing
     if screen_agent_queue.is_screen_agent_tool(tool_name):
@@ -2641,7 +2647,8 @@ async def execute_tool_with_queue(tool_name, tool_args, user_id: Optional[str] =
     if tool_dedupe.is_device_timeout(result):
         return await _handle_device_timeout(tool_name, tool_args, user_id, request_id, result, context)
 
-    await tool_dedupe.record_call(tool_name, tool_args, user_id, result, request_id)
+    await tool_dedupe.record_call(tool_name, tool_args, user_id, result, request_id,
+                                  confirmed=confirmed)
     return result
 
 

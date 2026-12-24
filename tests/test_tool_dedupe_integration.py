@@ -57,17 +57,43 @@ class TestDuplicateGuardIntegration(unittest.TestCase):
     def test_confirm_duplicate_bypasses_guard(self, mock_exec, mock_find, mock_record):
         mock_exec.return_value = {"gid": "222", "name": ARGS["name"]}
 
+        mock_find.return_value = None
+
         result = self.run_tool({**ARGS, "confirm_duplicate": True})
 
         self.assertEqual(result["gid"], "222")
-        mock_find.assert_not_awaited()
+        # A confirmed call is still checked, against calls nobody was warned about.
+        self.assertTrue(mock_find.await_args.kwargs["confirmed"])
         mock_exec.assert_awaited_once()
+        self.assertTrue(mock_record.await_args.kwargs["confirmed"])
+
+    @patch("app.tool_dedupe.record_call", new_callable=AsyncMock)
+    @patch("app.tool_dedupe.find_recent_similar", new_callable=AsyncMock)
+    @patch("app.execute_tool", new_callable=AsyncMock)
+    def test_second_confirm_duplicate_is_held(self, mock_exec, mock_find, mock_record):
+        """Two concurrent requests each confirming the same repeat: the second
+        one must not run (2026-12-15 duplicate Asana task)."""
+        mock_find.return_value = {
+            "args": dict(ARGS),
+            "result_summary": {"gid": "222", "name": ARGS["name"]},
+            "ts": 1000.0,
+            "request_id": "other_req",
+            "confirmed": True,
+        }
+
+        result = self.run_tool({**ARGS, "confirm_duplicate": True})
+
+        self.assertTrue(result["duplicate_warning"])
+        self.assertFalse(result["executed"])
+        mock_exec.assert_not_awaited()
+        mock_record.assert_not_awaited()
 
     @patch("app.tool_dedupe.record_call", new_callable=AsyncMock)
     @patch("app.tool_dedupe.find_recent_similar", new_callable=AsyncMock)
     @patch("app.execute_tool", new_callable=AsyncMock)
     def test_confirm_duplicate_is_stripped_before_dispatch(self, mock_exec, mock_find, mock_record):
         mock_exec.return_value = {"gid": "222", "name": ARGS["name"]}
+        mock_find.return_value = None
 
         self.run_tool({**ARGS, "confirm_duplicate": True})
 
