@@ -21,6 +21,7 @@ from redis.asyncio.client import PubSub
 from anthropic import AsyncAnthropic, AuthenticationError, BadRequestError
 from asana_tools import asana_tools, get_asana_sections, get_asana_tasks, get_asana_workspaces, get_current_date, get_current_datetime, get_parent_tasks, get_new_asana_task_id, update_asana_task, delete_asana_task, clear_workspace_preference_cache, get_workspace_preference, get_parent_task_preference, set_parent_task_preference, init_redis_client, _CREATE_TASK_DESC_PARENT_REQUIRED
 import tool_dedupe
+import reply_dedupe
 import send_gate
 from about_me_tool import about_me_tools, get_app_info, get_user_data
 from screen_agent_tools import screen_agent_tools, STUCK_RECOVERY_PROMPT, agent_launch_app, agent_disable_continuous_listening, agent_set_tts_enabled, agent_close_app, agent_open_app, agent_close_other_app, cancel_pending_screen_tools, agent_log_health_data, agent_open_health_app_settings, agent_press_back, agent_get_ui, agent_peek_app, agent_click, agent_insert_text, agent_scroll, _send_tool_and_wait
@@ -6696,33 +6697,10 @@ async def process_message_task(websocket, session_id, session_conversation_id, u
                 current_request_data = await redis_managers["request_messages"].get_messages(request_id)
                 if current_request_data:
                     current_message_ids = current_request_data.get("message_ids", [])
-                    if current_message_ids:
-                        # Get timestamp of the latest user message we're responding to
-                        max_user_message_id = max(current_message_ids)
-                        user_msg_result = supabase.table("messages")\
-                            .select("timestamp")\
-                            .eq("id", max_user_message_id)\
-                            .limit(1)\
-                            .execute()
-
-                        if user_msg_result.data:
-                            user_message_timestamp = user_msg_result.data[0]["timestamp"]
-
-                            # Check if another request already saved a response after these user messages
-                            existing_msg = supabase.table("messages")\
-                                .select("id")\
-                                .eq("conversation_id", processing_conversation_id)\
-                                .eq("message_sender", "ASSISTANT")\
-                                .eq("content_type", "text")\
-                                .is_("cancelled", "null")\
-                                .neq("request_id", request_id)\
-                                .gte("timestamp", user_message_timestamp)\
-                                .limit(1)\
-                                .execute()
-
-                            if existing_msg.data:
-                                logger.info(f"Skipping duplicate response for request {request_id} - another request already saved a response after user message {max_user_message_id}")
-                                skip_duplicate_response = True
+                    if reply_dedupe.another_request_already_replied(
+                            supabase, processing_conversation_id, request_id, current_message_ids):
+                        logger.info(f"Skipping duplicate response for request {request_id} - another request already replied to its newest message (tracking {current_message_ids})")
+                        skip_duplicate_response = True
             except Exception as e:
                 logger.error(f"Error checking for duplicate responses: {e}")
 
@@ -6852,6 +6830,11 @@ async def process_message_task(websocket, session_id, session_conversation_id, u
                 logger.info(f"Broadcasted assistant message to all sessions for conversation {processing_conversation_id}")
             else:
                 logger.info(f"Skipping empty response broadcast for tool-only response (request {request_id})")
+        elif skip_duplicate_response or response_not_stored:
+            # No reply will reach the phone for this request, so close it there;
+            # otherwise the app keeps waiting for one.
+            await safe_websocket_send(reply_dedupe.reply_dropped_notice(request_id))
+            logger.info(f"Told the client request {request_id} will get no reply")
 
         # Clean up old request tracking data
         # Do this after saving the bot response to ensure we have the latest message IDs
