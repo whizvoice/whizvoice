@@ -422,10 +422,87 @@ class TestGuardedMutatingTools(unittest.TestCase):
                             {"real_name": "Robin Pham", "preferred_app": "whatsapp"},
                             {"real_name": "Asya Dovlatov", "preferred_app": "whatsapp"})
 
-    # --- idempotent screen tools stay unguarded ---
+    # --- Maps: a repeat restarts the search or the navigation (2026-12-24) ---
+    def test_directions_same_search_is_duplicate(self):
+        self.assertDuplicate("agent_get_google_maps_directions",
+                             {"search": "268 Byng Avenue"}, {"search": "268 byng avenue."})
+
+    def test_directions_corrected_spelling_is_distinct(self):
+        # One letter apart: the correction must run, so the match is exact, not fuzzy.
+        self.assertDistinct("agent_get_google_maps_directions",
+                            {"search": "268 Bing Avenue"}, {"search": "268 Byng Avenue"})
+
+    def test_directions_different_mode_is_distinct(self):
+        self.assertDistinct("agent_get_google_maps_directions",
+                            {"search": "268 Byng Avenue"},
+                            {"search": "268 Byng Avenue", "mode": "walk"})
+
+    def test_directions_different_list_position_is_distinct(self):
+        self.assertDistinct("agent_get_google_maps_directions", {"position": 1}, {"position": 2})
+
+    def test_directions_same_list_position_is_duplicate(self):
+        self.assertDuplicate("agent_get_google_maps_directions", {"position": 2}, {"position": "2"})
+
+    def test_location_search_same_address_is_duplicate(self):
+        self.assertDuplicate("agent_search_google_maps_location",
+                             {"address_keyword": "220 Yonge Street"},
+                             {"address_keyword": "220 yonge street"})
+
+    def test_location_search_different_address_is_distinct(self):
+        self.assertDistinct("agent_search_google_maps_location",
+                            {"address_keyword": "220 Yonge Street"},
+                            {"address_keyword": "222 Yonge Street"})
+
+    def test_phrase_search_same_phrase_is_duplicate(self):
+        self.assertDuplicate("agent_search_google_maps_phrase", {"search_phrase": "cafes near me"})
+
+    def test_phrase_search_different_phrase_is_distinct(self):
+        self.assertDistinct("agent_search_google_maps_phrase",
+                            {"search_phrase": "cafes near me"}, {"search_phrase": "pizza near me"})
+
+    def test_select_same_position_is_duplicate(self):
+        self.assertDuplicate("agent_select_location_from_list", {"position": 1})
+
+    def test_select_different_position_is_distinct(self):
+        self.assertDistinct("agent_select_location_from_list", {"position": 1}, {"position": 2})
+
+    def test_select_different_fragment_is_distinct(self):
+        self.assertDistinct("agent_select_location_from_list",
+                            {"fragment": "Market St"}, {"fragment": "Daly City"})
+
+    # --- drafts: an identical draft is a repeat, an edit is not ---
+    def test_draft_same_message_and_chat_is_duplicate(self):
+        self.assertDuplicate("agent_draft_message",
+                             {"app": "whatsapp", "contact_name": "Robin", "message": "Running late"})
+
+    def test_draft_edited_message_is_distinct(self):
+        self.assertDistinct("agent_draft_message",
+                            {"app": "whatsapp", "contact_name": "Robin", "message": "Running late"},
+                            {"app": "whatsapp", "contact_name": "Robin", "message": "Running late!",
+                             "previous_text": "Running late"})
+
+    def test_draft_different_contact_is_distinct(self):
+        self.assertDistinct("agent_draft_message",
+                            {"app": "whatsapp", "contact_name": "Robin", "message": "Running late"},
+                            {"app": "whatsapp", "contact_name": "Asya", "message": "Running late"})
+
+    def test_draft_different_app_is_distinct(self):
+        self.assertDistinct("agent_draft_message",
+                            {"app": "signal", "message": "Running late"},
+                            {"app": "telegram", "message": "Running late"})
+
+    # --- deleting an alarm ---
+    def test_delete_alarm_same_time_is_duplicate(self):
+        self.assertDuplicate("agent_delete_alarm", {"hour": 7, "minute": 30, "label": "gym"},
+                             {"hour": 7, "minute": 30})
+
+    def test_delete_alarm_different_time_is_distinct(self):
+        self.assertDistinct("agent_delete_alarm", {"hour": 7, "minute": 30}, {"hour": 7, "minute": 45})
+
+    # --- screen tools that are repeated on purpose stay unguarded ---
     def test_idempotent_tools_are_not_guarded(self):
-        for tool in ("agent_draft_message", "agent_app_control", "agent_get_google_maps_directions",
-                     "agent_click", "agent_set_volume", "agent_dismiss_alarm", "update_asana_task"):
+        for tool in ("agent_app_control", "agent_click", "agent_scroll", "agent_press_back",
+                     "agent_set_volume", "agent_dismiss_alarm", "update_asana_task"):
             self.assertFalse(tool_dedupe.is_guarded(tool), tool)
 
     # --- warning wording ---

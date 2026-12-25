@@ -119,7 +119,7 @@ class TestUnconfirmedGuardEntries(unittest.TestCase):
 
     def test_unguarded_tool_is_not_recorded(self):
         asyncio.run(tool_dedupe.record_unconfirmed(
-            "agent_draft_message", dict(SEND_ARGS), "u1", "r1", "tool_bbb"))
+            "agent_open_app", {"app_name": "Signal"}, "u1", "r1", "tool_bbb"))
         self.assertEqual(self.redis.zsets, {})
 
     def test_unknown_outcome_result_tells_the_model_not_to_retry(self):
@@ -176,13 +176,13 @@ class TestTimeoutThroughExecuteToolWithQueue(unittest.TestCase):
     def test_unguarded_timeout_keeps_its_result_but_is_still_claimable(self, mock_exec, mock_unconfirmed):
         mock_exec.return_value = dict(TIMEOUT)
 
-        result = self.run_tool("agent_draft_message", SEND_ARGS)
+        result = self.run_tool("agent_open_app", {"app_name": "Signal"})
 
         self.assertEqual(result["status"], "timeout")
         self.assertNotIn("outcome_unknown", result)
         self.assertNotIn("request_id", result)
         mock_unconfirmed.assert_not_awaited()
-        self.assertEqual(self.handler.take_timed_out("tool_aaa")["tool_name"], "agent_draft_message")
+        self.assertEqual(self.handler.take_timed_out("tool_aaa")["tool_name"], "agent_open_app")
 
 
 class TestApplyLateToolResult(unittest.TestCase):

@@ -139,11 +139,51 @@ def _match_import_contact(new_args: Dict, old_args: Dict) -> bool:
     return _same(new_args, old_args, "candidate_id")
 
 
+def _same_text(new_args: Dict, old_args: Dict, *fields: str) -> bool:
+    """The same words, ignoring case and punctuation. Not fuzzy: a corrected
+    spelling or an edited draft is one character away from the original and
+    must still run ('268 Bing Avenue' then '268 Byng Avenue')."""
+    return all(_normalize(str(new_args.get(f) or "")) == _normalize(str(old_args.get(f) or ""))
+               for f in fields)
+
+
+def _match_maps_directions(new_args: Dict, old_args: Dict) -> bool:
+    """Same destination picked the same way with the same travel mode. A
+    repeat exits the navigation already running and starts it again."""
+    return (_same_text(new_args, old_args, "search", "fragment")
+            and _same(new_args, old_args, "mode", "position"))
+
+
+def _match_maps_location_search(new_args: Dict, old_args: Dict) -> bool:
+    return _same_text(new_args, old_args, "address_keyword")
+
+
+def _match_maps_phrase_search(new_args: Dict, old_args: Dict) -> bool:
+    return _same_text(new_args, old_args, "search_phrase")
+
+
+def _match_maps_select(new_args: Dict, old_args: Dict) -> bool:
+    return _same(new_args, old_args, "position") and _same_text(new_args, old_args, "fragment")
+
+
+def _match_draft(new_args: Dict, old_args: Dict) -> bool:
+    """Exactly the same draft for the same chat. An edit (different message,
+    or a previous_text to track changes against) is a new draft."""
+    return (_same(new_args, old_args, "app", "contact_name")
+            and _same_text(new_args, old_args, "message", "previous_text"))
+
+
+def _match_delete_alarm(new_args: Dict, old_args: Dict) -> bool:
+    return _same(new_args, old_args, "hour", "minute")
+
+
 # Tools guarded by this module, and how to compare two calls to them.
-# Add an entry here to extend the guard to another mutating tool. Only tools
-# whose repeat is visible to someone else or leaves a duplicate record belong
-# here; idempotent screen actions (launch, draft, navigate, play) are retried
-# on purpose and must stay out.
+# Add an entry here to extend the guard to another mutating tool. Tools whose
+# repeat is visible to someone else or leaves a duplicate record belong here,
+# and so do the Maps, draft and delete-alarm screen actions, whose repeat
+# redoes work the user watches (2026-12-24: two requests each started the same
+# navigation). Those match on exact arguments only. Screen actions the model
+# repeats on purpose (launch, click, scroll, back, play) must stay out.
 #   matcher:    (new_args, old_args) -> bool
 #   summarizer: result -> compact result to show the model
 #   noun/verb:  wording of the warning, "A very similar {noun} was already {verb}"
@@ -219,6 +259,42 @@ GUARDS = {
         "summarizer": _summarize_status,
         "noun": "contact",
         "verb": "added",
+    },
+    "agent_get_google_maps_directions": {
+        "matcher": _match_maps_directions,
+        "summarizer": _summarize_status,
+        "noun": "directions request",
+        "verb": "run",
+    },
+    "agent_search_google_maps_location": {
+        "matcher": _match_maps_location_search,
+        "summarizer": _summarize_status,
+        "noun": "Maps location search",
+        "verb": "run",
+    },
+    "agent_search_google_maps_phrase": {
+        "matcher": _match_maps_phrase_search,
+        "summarizer": _summarize_status,
+        "noun": "Maps search",
+        "verb": "run",
+    },
+    "agent_select_location_from_list": {
+        "matcher": _match_maps_select,
+        "summarizer": _summarize_status,
+        "noun": "Maps list selection",
+        "verb": "made",
+    },
+    "agent_draft_message": {
+        "matcher": _match_draft,
+        "summarizer": _summarize_status,
+        "noun": "draft",
+        "verb": "shown",
+    },
+    "agent_delete_alarm": {
+        "matcher": _match_delete_alarm,
+        "summarizer": _summarize_status,
+        "noun": "alarm",
+        "verb": "deleted",
     },
 }
 
