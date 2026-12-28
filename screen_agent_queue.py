@@ -14,7 +14,7 @@ import contextvars
 import logging
 import uuid
 import json
-from typing import Dict, List, Any, Optional, Callable
+from typing import Dict, List, Any, Optional, Callable, Awaitable
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -24,6 +24,17 @@ logger = logging.getLogger(__name__)
 
 # Prefix for screen agent tools that need queuing (operate on device screen)
 SCREEN_AGENT_PREFIX = "agent_"
+
+# What the asking turn is handed for a tool that had to wait its turn. The real result goes to
+# the item's on_result once the tool has run.
+PENDING_RESULT = "Result pending..."
+
+# The result of a queued tool the user cancelled before it ran.
+CANCELLED_RESULT = {
+    "status": "cancelled",
+    "success": False,
+    "error": "Cancelled before it ran: the user stopped the request, so nothing was done.",
+}
 
 
 @dataclass
@@ -36,6 +47,9 @@ class QueuedToolExecution:
     # The asking turn's contextvars (chat id, turn id, tool_use_id). Another turn's task runs this
     # item, and without them the command would go out under that turn's chat.
     run_context: contextvars.Context = field(default_factory=contextvars.copy_context)
+    # Told the real outcome once the tool has run (or was cancelled), since the asking turn only
+    # got PENDING_RESULT.
+    on_result: Optional[Callable[[Any], Awaitable[None]]] = None
     created_at: datetime = field(default_factory=datetime.utcnow)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -94,23 +108,26 @@ class ScreenAgentQueueManager:
         device_id: str,
         tool_name: str,
         tool_args: Dict[str, Any],
-        context: Dict[str, Any]
-    ) -> Dict[str, Any]:
+        context: Dict[str, Any],
+        on_result: Optional[Callable[[Any], Awaitable[None]]] = None
+    ) -> Any:
         """
         Queue a screen agent tool for execution.
 
         If no tool is currently executing for this device, executes immediately.
-        Otherwise, queues the tool and returns a queued status.
+        Otherwise, queues the tool and returns PENDING_RESULT.
 
         Args:
             device_id: The device ID (persists across conversations on same device)
             tool_name: Name of the tool to execute
             tool_args: Arguments for the tool
             context: Execution context (websocket, tool_result_handler, etc.)
+            on_result: Awaited with the real result of a tool that had to wait, once it has
+                run or been cancelled. Not called for a tool that runs at once.
 
         Returns:
             If executing immediately: the tool result
-            If queued: {"status": "queued", "position": N, "queue_id": "..."}
+            If queued: PENDING_RESULT
         """
         queue_id = f"sq_{uuid.uuid4().hex[:12]}"
         lock = self._get_lock(device_id)
@@ -126,7 +143,8 @@ class ScreenAgentQueueManager:
                     queue_id=queue_id,
                     tool_name=tool_name,
                     tool_args=tool_args,
-                    context=context
+                    context=context,
+                    on_result=on_result
                 )
                 self._queues[device_id].append(queued_item)
                 position = len(self._queues[device_id])
@@ -136,7 +154,7 @@ class ScreenAgentQueueManager:
                     f"position={position}, queue_id={queue_id}"
                 )
 
-                return "Result pending..."
+                return PENDING_RESULT
 
             # Nothing executing - mark as executing and run
             self._executing[device_id] = queue_id
@@ -272,17 +290,28 @@ class ScreenAgentQueueManager:
                     )
                 )
 
+            await self._report_result(next_item, result)
             # Send result via WebSocket
             await self._send_queued_result(next_item, result)
 
         except Exception as e:
             logger.error(f"Screen agent queue: Error executing queued tool: {e}")
             result = {"error": str(e), "success": False}
+            await self._report_result(next_item, result)
             await self._send_queued_result(next_item, result)
 
         finally:
             # Process next item in queue
             await self._process_next_in_queue(device_id)
+
+    async def _report_result(self, item: QueuedToolExecution, result: Any):
+        """Hand a queued tool's real outcome to whoever asked for it. Never raises."""
+        if not item.on_result:
+            return
+        try:
+            await item.on_result(result)
+        except Exception as e:
+            logger.error(f"Screen agent queue: Failed to report result of queued {item.tool_name}: {e}")
 
     async def _send_queued_result(self, item: QueuedToolExecution, result: Dict[str, Any]):
         """Send the result of a queued tool execution via WebSocket."""
@@ -337,12 +366,16 @@ class ScreenAgentQueueManager:
                 f"Screen agent queue: Cancelled {cancelled_count} pending tools for device {device_id}"
             )
 
-            return {
-                "status": "success",
-                "cancelled_count": cancelled_count,
-                "cancelled_tools": cancelled_tools,
-                "message": f"Cancelled {cancelled_count} pending tool(s)"
-            }
+        # Outside the lock: each asking turn is still holding PENDING_RESULT.
+        for item in cancelled_items:
+            await self._report_result(item, dict(CANCELLED_RESULT))
+
+        return {
+            "status": "success",
+            "cancelled_count": cancelled_count,
+            "cancelled_tools": cancelled_tools,
+            "message": f"Cancelled {cancelled_count} pending tool(s)"
+        }
 
     async def cleanup_device(self, device_id: str):
         """Clean up queue state for a device. Only called for explicit cleanup, not on session disconnect."""

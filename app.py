@@ -26,7 +26,7 @@ import send_gate
 from about_me_tool import about_me_tools, get_app_info, get_user_data
 from screen_agent_tools import screen_agent_tools, STUCK_RECOVERY_PROMPT, agent_launch_app, agent_disable_continuous_listening, agent_set_tts_enabled, agent_close_app, agent_open_app, agent_close_other_app, cancel_pending_screen_tools, agent_log_health_data, agent_open_health_app_settings, agent_press_back, agent_get_ui, agent_peek_app, agent_click, agent_insert_text, agent_scroll, _send_tool_and_wait
 from device_control_tools import device_control_tools, RAGE_SHAKE_MODES, agent_set_alarm, agent_set_timer, agent_dismiss_alarm, agent_dismiss_timer, agent_stop_ringing, agent_snooze_rage_shake, agent_submit_bug_report, agent_dismiss_amdroid_alarm, agent_get_next_alarm, agent_delete_alarm, agent_toggle_flashlight, agent_draft_calendar_event, agent_save_calendar_event, agent_edit_calendar_event, agent_get_calendar_events, agent_dial_phone_number, agent_press_call_button, agent_set_volume
-from screen_agent_queue import screen_agent_queue
+from screen_agent_queue import screen_agent_queue, PENDING_RESULT
 from autofix_trigger import schedule_autofix_trigger
 from messaging_tools import messaging_tools, add_redraft_reminder, agent_whatsapp_select_chat, agent_whatsapp_send_message, agent_whatsapp_draft_message, agent_sms_select_chat, agent_sms_draft_message, agent_sms_send_message, agent_dismiss_draft
 from music_tools import music_tools, agent_play_youtube_music, agent_queue_youtube_music, agent_play_next_youtube_music, agent_pause_youtube_music, get_music_app_preference, set_music_app_preference
@@ -2634,13 +2634,26 @@ async def execute_tool_with_queue(tool_name, tool_args, user_id: Optional[str] =
                 "success": False
             }
 
+        # A tool that has to wait behind another hands back a placeholder now; its real result
+        # comes through on_result, possibly on another turn's task, so pin this call's ids here.
+        from tool_result_handler import _current_tool_use_id
+        tool_use_id = _current_tool_use_id.get()
+
+        async def on_result(queued_result):
+            await apply_queued_tool_result(tool_name, tool_args, user_id, request_id, confirmed,
+                                           context, tool_use_id, queued_result)
+
         # Route through queue using device_id
         result = await screen_agent_queue.enqueue(
             device_id=device_id,
             tool_name=tool_name,
             tool_args=tool_args,
-            context={"user_id": user_id, **context}
+            context={"user_id": user_id, **context},
+            on_result=on_result
         )
+        if result == PENDING_RESULT:
+            # Not run yet: nothing to record in the duplicate guard until on_result.
+            return result
     else:
         # Non-screen agent tools execute directly
         result = await execute_tool(tool_name, tool_args, user_id, **context)
@@ -2653,12 +2666,16 @@ async def execute_tool_with_queue(tool_name, tool_args, user_id: Optional[str] =
     return result
 
 
-async def _handle_device_timeout(tool_name, tool_args, user_id, request_id, result, context):
+async def _handle_device_timeout(tool_name, tool_args, user_id, request_id, result, context,
+                                 tool_use_id=None):
     """The server stopped waiting, but the phone may still finish and report.
 
     Remember enough to apply that late result (apply_late_tool_result). For a
     guarded tool, also record the call as "outcome unknown" so a retry is held
     by the duplicate guard, and tell the model not to retry on its own.
+
+    `tool_use_id` is for a caller outside the asking turn's task (a queued tool);
+    otherwise it is read from the turn's context.
     """
     # The device request id is plumbing for the late result, not for the model.
     result = dict(result)
@@ -2672,7 +2689,7 @@ async def _handle_device_timeout(tool_name, tool_args, user_id, request_id, resu
     # The screen queue runs the next tool before handing back this timeout, so the real result may
     # have landed already.
     from tool_result_handler import _current_tool_use_id
-    landed = tool_result_handler.late_result(_current_tool_use_id.get())
+    landed = tool_result_handler.late_result(tool_use_id or _current_tool_use_id.get())
     if landed is not None:
         await tool_dedupe.record_call(tool_name, tool_args, user_id, landed, request_id)
         return landed
@@ -2684,12 +2701,48 @@ async def _handle_device_timeout(tool_name, tool_args, user_id, request_id, resu
 
 
 def prefer_late_result(tool_use_id: str, result: Any) -> Any:
-    """What a turn should store for a tool call: `result`, unless that is a timeout and the real
-    outcome has arrived since (e.g. while the turn waited for a slower parallel tool)."""
-    if not tool_dedupe.is_device_timeout(result):
+    """What a turn should store for a tool call: `result`, unless that is a timeout or a queued
+    tool's placeholder and the real outcome has arrived since (e.g. while the turn waited for a
+    slower parallel tool)."""
+    if not (tool_dedupe.is_device_timeout(result) or result == PENDING_RESULT):
         return result
     landed = tool_result_handler.late_result(tool_use_id)
     return result if landed is None else landed
+
+
+async def apply_queued_tool_result(tool_name, tool_args, user_id, request_id, confirmed,
+                                   context, tool_use_id, result) -> None:
+    """Apply the real outcome of a screen tool that had to wait in the queue.
+
+    The asking turn was handed "Result pending..." and has usually replied by now. Replace
+    that placeholder in the stored chat, so the model's next turn sees what happened, and only
+    now record the call in the duplicate guard: it had not run when it was queued.
+    """
+    logger.info(f"Applying queued result for {tool_name} (tool_use_id {tool_use_id}, request {request_id})")
+    if tool_dedupe.is_device_timeout(result):
+        result = await _handle_device_timeout(tool_name, tool_args, user_id, request_id, result,
+                                              context, tool_use_id=tool_use_id)
+    else:
+        await tool_dedupe.record_call(tool_name, tool_args, user_id, result, request_id,
+                                      confirmed=confirmed)
+    if not tool_use_id:
+        logger.warning(f"Queued result for {tool_name} has no tool_use_id; the placeholder stays")
+        return
+    # Before anything is stored: the turn may be about to write its placeholder (prefer_late_result).
+    tool_result_handler.remember_late_result(tool_use_id, result)
+    try:
+        conversation_id = context.get("tracking_conversation_id") or context.get("conversation_id")
+        if conversation_id is not None:
+            update_tool_result_in_db(
+                conversation_id=conversation_id,
+                tool_use_id=tool_use_id,
+                result_content=result,
+                user_id=user_id,
+            )
+        if context.get("session_id"):
+            await update_tool_results(context["session_id"], {tool_use_id: json.dumps(result)})
+    except Exception as e:
+        logger.error(f"Failed to store queued result for {tool_name} ({tool_use_id}): {e}")
 
 
 async def apply_late_tool_result(tool_request_id: str, tool_result: Any) -> bool:
