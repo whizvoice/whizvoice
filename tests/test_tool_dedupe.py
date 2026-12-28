@@ -28,6 +28,13 @@ class FakeRedis:
         for member in [m for m, s in z.items() if min_score <= s <= max_score]:
             del z[member]
 
+    async def zrem(self, key, *members):
+        if self.fail:
+            raise RuntimeError("redis down")
+        z = self.zsets.get(key, {})
+        for member in members:
+            z.pop(member, None)
+
     async def zrangebyscore(self, key, min_score, max_score):
         if self.fail:
             raise RuntimeError("redis down")
@@ -137,6 +144,88 @@ class TestToolDedupe(unittest.TestCase):
         self.assertEqual(warning["existing_call"]["args"], entry["args"])
         self.assertEqual(warning["existing_call"]["result"], entry["result_summary"])
         self.assertIn("confirm_duplicate", warning["how_to_proceed"])
+
+
+class TestConfirmedDuplicates(unittest.TestCase):
+    """confirm_duplicate lets one deliberate repeat through; it must not let two
+    concurrent requests each confirm the same repeat (2026-12-15: two requests
+    both confirmed "Figure out volume control..." two seconds apart)."""
+
+    ARGS = {"name": "Figure out volume control when nothing else is playing",
+            "parent_task_gid": "1203811075811301"}
+
+    def setUp(self):
+        self.redis = FakeRedis()
+        tool_dedupe.init_redis_client(self.redis)
+
+    def record(self, confirmed):
+        asyncio.run(tool_dedupe.record_call(
+            "get_new_asana_task_id", dict(self.ARGS), "u1",
+            {"gid": "111", "name": self.ARGS["name"]}, "r1", confirmed=confirmed))
+
+    def find(self, confirmed):
+        return asyncio.run(tool_dedupe.find_recent_similar(
+            "get_new_asana_task_id", dict(self.ARGS), "u1", confirmed=confirmed))
+
+    def test_confirmed_call_passes_once_the_original_was_shown(self):
+        self.record(confirmed=False)
+        self.assertIsNotNone(self.find(confirmed=False))  # the warning
+        self.assertIsNone(self.find(confirmed=True))
+
+    def test_confirmed_call_is_held_by_a_call_nobody_was_shown(self):
+        self.record(confirmed=False)
+        self.assertIsNone(self.find(confirmed=False) and None)  # both requests warned
+        self.record(confirmed=True)  # request A confirms and creates
+        hit = self.find(confirmed=True)  # request B confirms
+        self.assertIsNotNone(hit)
+        self.assertTrue(hit["confirmed"])
+
+    def test_third_copy_goes_through_after_the_second_was_shown(self):
+        self.record(confirmed=False)
+        self.find(confirmed=False)
+        self.record(confirmed=True)
+        self.assertIsNotNone(self.find(confirmed=True))  # held once, now shown
+        self.assertIsNone(self.find(confirmed=True))     # confirming again runs
+
+    def test_each_confirmed_copy_holds_exactly_one_later_confirm(self):
+        """Confirmed calls pair up: one runs, the next is held by it and uses it
+        up, the one after runs, the one after that is held again."""
+        self.record(confirmed=False)
+        self.find(confirmed=False)
+        self.assertIsNone(self.find(confirmed=True))     # 1st confirm runs
+        self.record(confirmed=True)
+        self.assertIsNotNone(self.find(confirmed=True))  # 2nd held, uses up the 1st
+        self.assertIsNone(self.find(confirmed=True))     # 3rd runs
+        self.record(confirmed=True)
+        self.assertIsNotNone(self.find(confirmed=True))  # 4th held, uses up the 3rd
+        self.assertIsNone(self.find(confirmed=True))     # 5th runs
+
+    def test_unconfirmed_call_still_matches_a_shown_call(self):
+        self.record(confirmed=True)
+        self.assertIsNotNone(self.find(confirmed=False))
+        self.assertIsNotNone(self.find(confirmed=False))
+
+    def test_unconfirmed_warning_marks_every_match_shown(self):
+        self.record(confirmed=False)
+        self.record(confirmed=True)
+        self.find(confirmed=False)
+        self.assertIsNone(self.find(confirmed=True))
+
+    def test_timed_out_call_counts_as_shown(self):
+        asyncio.run(tool_dedupe.record_unconfirmed(
+            "get_new_asana_task_id", dict(self.ARGS), "u1", "r1", "dev1"))
+        self.assertIsNone(self.find(confirmed=True))
+        self.assertIsNotNone(self.find(confirmed=False))
+
+    def test_warning_for_confirmed_entry_discourages_but_allows_another(self):
+        self.record(confirmed=True)
+        warning = tool_dedupe.build_duplicate_warning(
+            "get_new_asana_task_id", self.find(confirmed=True), 1e12)
+        self.assertTrue(warning["duplicate_warning"])
+        self.assertFalse(warning["executed"])
+        self.assertEqual(warning["existing_call"]["result"]["gid"], "111")
+        self.assertIn("do not call", warning["how_to_proceed"])
+        self.assertIn("confirm_duplicate=true", warning["how_to_proceed"])
 
 
 class TestGuardedMutatingTools(unittest.TestCase):
@@ -262,6 +351,40 @@ class TestGuardedMutatingTools(unittest.TestCase):
                             {"action": "draft", "title": "Dentist", "begin_time": "2026-11-02T14:00:00"},
                             {"action": "save", "title": "Dentist", "begin_time": "2026-11-02T14:00:00"})
 
+    def test_calendar_edit_same_event_and_changes_is_duplicate(self):
+        self.assertDuplicate("agent_calendar_event",
+                             {"action": "edit", "event_id": 42, "scope": "occurrence",
+                              "begin_time": "2026-12-14T10:00:00"})
+
+    def test_calendar_edit_different_change_is_distinct(self):
+        self.assertDistinct("agent_calendar_event",
+                            {"action": "edit", "event_id": 42, "begin_time": "2026-12-14T10:00:00"},
+                            {"action": "edit", "event_id": 42, "begin_time": "2026-12-14T11:00:00"})
+
+    def test_calendar_edit_different_scope_is_distinct(self):
+        self.assertDistinct("agent_calendar_event",
+                            {"action": "edit", "event_id": 42, "scope": "occurrence", "title": "X"},
+                            {"action": "edit", "event_id": 42, "scope": "series", "title": "X"})
+
+    def test_calendar_edit_different_event_is_distinct(self):
+        self.assertDistinct("agent_calendar_event",
+                            {"action": "edit", "event_id": 42, "title": "X"},
+                            {"action": "edit", "event_id": 43, "title": "X"})
+
+    def test_calendar_edit_different_occurrence_of_same_series_is_distinct(self):
+        # Every occurrence of a series shares the series' event_id.
+        self.assertDistinct("agent_calendar_event",
+                            {"action": "edit", "event_id": 7, "occurrence_start": "2026-12-14T09:00",
+                             "scope": "occurrence", "title": "Planning"},
+                            {"action": "edit", "event_id": 7, "occurrence_start": "2026-12-15T09:00",
+                             "scope": "occurrence", "title": "Planning"})
+
+    def test_calendar_edit_after_save_is_not_duplicate(self):
+        self.assertDistinct("agent_calendar_event",
+                            {"action": "save", "title": "Dentist", "begin_time": "2026-11-02T14:00:00"},
+                            {"action": "edit", "event_id": 42, "title": "Dentist",
+                             "begin_time": "2026-11-02T14:00:00"})
+
     # --- music: only queueing stacks up; play/play_next are retries or intent ---
     def test_queue_same_query_is_duplicate(self):
         self.assertDuplicate("agent_youtube_music", {"action": "queue", "query": "Seven Nation Army"})
@@ -299,10 +422,87 @@ class TestGuardedMutatingTools(unittest.TestCase):
                             {"real_name": "Robin Pham", "preferred_app": "whatsapp"},
                             {"real_name": "Asya Dovlatov", "preferred_app": "whatsapp"})
 
-    # --- idempotent screen tools stay unguarded ---
+    # --- Maps: a repeat restarts the search or the navigation (2026-12-24) ---
+    def test_directions_same_search_is_duplicate(self):
+        self.assertDuplicate("agent_get_google_maps_directions",
+                             {"search": "268 Byng Avenue"}, {"search": "268 byng avenue."})
+
+    def test_directions_corrected_spelling_is_distinct(self):
+        # One letter apart: the correction must run, so the match is exact, not fuzzy.
+        self.assertDistinct("agent_get_google_maps_directions",
+                            {"search": "268 Bing Avenue"}, {"search": "268 Byng Avenue"})
+
+    def test_directions_different_mode_is_distinct(self):
+        self.assertDistinct("agent_get_google_maps_directions",
+                            {"search": "268 Byng Avenue"},
+                            {"search": "268 Byng Avenue", "mode": "walk"})
+
+    def test_directions_different_list_position_is_distinct(self):
+        self.assertDistinct("agent_get_google_maps_directions", {"position": 1}, {"position": 2})
+
+    def test_directions_same_list_position_is_duplicate(self):
+        self.assertDuplicate("agent_get_google_maps_directions", {"position": 2}, {"position": "2"})
+
+    def test_location_search_same_address_is_duplicate(self):
+        self.assertDuplicate("agent_search_google_maps_location",
+                             {"address_keyword": "220 Yonge Street"},
+                             {"address_keyword": "220 yonge street"})
+
+    def test_location_search_different_address_is_distinct(self):
+        self.assertDistinct("agent_search_google_maps_location",
+                            {"address_keyword": "220 Yonge Street"},
+                            {"address_keyword": "222 Yonge Street"})
+
+    def test_phrase_search_same_phrase_is_duplicate(self):
+        self.assertDuplicate("agent_search_google_maps_phrase", {"search_phrase": "cafes near me"})
+
+    def test_phrase_search_different_phrase_is_distinct(self):
+        self.assertDistinct("agent_search_google_maps_phrase",
+                            {"search_phrase": "cafes near me"}, {"search_phrase": "pizza near me"})
+
+    def test_select_same_position_is_duplicate(self):
+        self.assertDuplicate("agent_select_location_from_list", {"position": 1})
+
+    def test_select_different_position_is_distinct(self):
+        self.assertDistinct("agent_select_location_from_list", {"position": 1}, {"position": 2})
+
+    def test_select_different_fragment_is_distinct(self):
+        self.assertDistinct("agent_select_location_from_list",
+                            {"fragment": "Market St"}, {"fragment": "Daly City"})
+
+    # --- drafts: an identical draft is a repeat, an edit is not ---
+    def test_draft_same_message_and_chat_is_duplicate(self):
+        self.assertDuplicate("agent_draft_message",
+                             {"app": "whatsapp", "contact_name": "Robin", "message": "Running late"})
+
+    def test_draft_edited_message_is_distinct(self):
+        self.assertDistinct("agent_draft_message",
+                            {"app": "whatsapp", "contact_name": "Robin", "message": "Running late"},
+                            {"app": "whatsapp", "contact_name": "Robin", "message": "Running late!",
+                             "previous_text": "Running late"})
+
+    def test_draft_different_contact_is_distinct(self):
+        self.assertDistinct("agent_draft_message",
+                            {"app": "whatsapp", "contact_name": "Robin", "message": "Running late"},
+                            {"app": "whatsapp", "contact_name": "Asya", "message": "Running late"})
+
+    def test_draft_different_app_is_distinct(self):
+        self.assertDistinct("agent_draft_message",
+                            {"app": "signal", "message": "Running late"},
+                            {"app": "telegram", "message": "Running late"})
+
+    # --- deleting an alarm ---
+    def test_delete_alarm_same_time_is_duplicate(self):
+        self.assertDuplicate("agent_delete_alarm", {"hour": 7, "minute": 30, "label": "gym"},
+                             {"hour": 7, "minute": 30})
+
+    def test_delete_alarm_different_time_is_distinct(self):
+        self.assertDistinct("agent_delete_alarm", {"hour": 7, "minute": 30}, {"hour": 7, "minute": 45})
+
+    # --- screen tools that are repeated on purpose stay unguarded ---
     def test_idempotent_tools_are_not_guarded(self):
-        for tool in ("agent_draft_message", "agent_app_control", "agent_get_google_maps_directions",
-                     "agent_click", "agent_set_volume", "agent_dismiss_alarm", "update_asana_task"):
+        for tool in ("agent_app_control", "agent_click", "agent_scroll", "agent_press_back",
+                     "agent_set_volume", "agent_dismiss_alarm", "update_asana_task"):
             self.assertFalse(tool_dedupe.is_guarded(tool), tool)
 
     # --- warning wording ---

@@ -5,6 +5,7 @@ import os
 import sys
 import unittest
 from contextlib import ExitStack
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,6 +26,7 @@ class FakeWebSocket:
     def __init__(self, query_params=None, inbound=()):
         self.headers = {"authorization": "Bearer token"}
         self.query_params = dict(query_params or {})
+        self.state = SimpleNamespace()
         self._inbound = list(inbound)
         self.accept = AsyncMock()
         self.send_text = AsyncMock()
@@ -233,6 +235,44 @@ class TestPerMessageRouting(EndpointHarness):
         self.assertEqual(kwargs["session_id"], f"ws_{USER}_conv_{CHAT_A}")
         self.assertEqual(kwargs["client_chat_id"], CHAT_A)
         self.assertEqual(kwargs["session_conversation_id"], 100)
+
+
+class TestToolCommandDelivery(EndpointHarness):
+    """Bug 2024: the endpoint re-sends held commands on connect and notes what the phone received."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.resend = self.stack.enter_context(patch("app.device_send.resend_pending", new=AsyncMock(return_value=0)))
+        self.note_ack = self.stack.enter_context(patch("app.device_send.note_ack"))
+
+    async def test_device_id_is_readable_from_the_socket(self):
+        ws = FakeWebSocket({"client_chat_id": CHAT_A, "device_id": "phone"})
+        await self.run_endpoint(ws)
+        self.assertEqual(ws.state.device_id, "phone")
+        ws = FakeWebSocket({"client_chat_id": CHAT_A})
+        await self.run_endpoint(ws)
+        self.assertIsNone(ws.state.device_id)
+
+    async def test_resends_when_connecting_to_a_chat(self):
+        ws = FakeWebSocket({"client_chat_id": CHAT_A})
+        await self.run_endpoint(ws)
+        self.resend.assert_awaited_once_with(CHAT_A, ws)
+
+    async def test_resends_when_first_message_binds_the_chat(self):
+        ws = FakeWebSocket(inbound=[user_message(CHAT_A)])
+        await self.run_endpoint(ws)
+        self.resend.assert_awaited_once_with(CHAT_A, ws)
+
+    async def test_ack_result_and_status_all_prove_receipt(self):
+        frames = [
+            {"type": "tool_execution_ack", "request_id": "tool_ack", "client_chat_id": CHAT_A, "timestamp": "2026-12-14T16:35:00.000Z"},
+            {"type": "tool_result", "request_id": "tool_result", "result": {}, "timestamp": "2026-12-14T16:35:00.000Z"},
+            {"type": "tool_status", "request_id": "tool_status", "status": "running", "timestamp": "2026-12-14T16:35:00.000Z"},
+        ]
+        ws = FakeWebSocket({"client_chat_id": CHAT_A}, inbound=[json.dumps(f) for f in frames])
+        await self.run_endpoint(ws)
+        self.assertEqual([c.args[0] for c in self.note_ack.call_args_list], ["tool_ack", "tool_result", "tool_status"])
+        self.process.assert_not_awaited()
 
 
 class TestTwoSocketsSameChat(unittest.IsolatedAsyncioTestCase):

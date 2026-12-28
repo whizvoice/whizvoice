@@ -1,0 +1,22 @@
+# One single-worker WhizVoice process. The instance name is its port, e.g. whizvoice@8001.
+# nginx picks the process from the phone's device_id (see whizvoice.com/nginx/whizvoice.com.conf),
+# so each process must stay at --workers 1. Control all of them with whizvoice.target.
+[Unit]
+Description=WhizVoice FastAPI Application (port %i)
+After=network.target
+PartOf=whizvoice.target
+
+[Service]
+User=nginx
+Group=nginx
+WorkingDirectory=/var/www/whizvoice
+ExecStart=/var/www/whizvoice/venv/bin/python -m uvicorn app:app --host 0.0.0.0 --port %i --workers 1 --timeout-graceful-shutdown 5
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+StandardOutput=syslog
+StandardError=syslog
+SyslogIdentifier=whizvoice
+
+[Install]
+WantedBy=whizvoice.target

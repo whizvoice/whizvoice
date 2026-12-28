@@ -44,11 +44,23 @@ redis-cli ping  # Should return PONG
 
 6. Set up service
 
+Four single-worker processes run on ports 8000-8003, and nginx keeps each phone on the same one
+(by `device_id`). `whizvoice.target` controls all four.
+
 ```bash
-sudo cp whizvoice.service /etc/systemd/system/
+sudo cp whizvoice@.service whizvoice.target /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable whizvoice
-sudo systemctl start whizvoice
+sudo systemctl enable --now whizvoice.target
+```
+
+Moving from the old single `whizvoice` service: run `sudo systemctl disable --now whizvoice` just before
+the `enable` line (both use port 8000), then `sudo nginx -t && sudo systemctl reload nginx`, then
+`sudo rm /etc/systemd/system/whizvoice.service`.
+
+Restart after a deploy:
+
+```bash
+sudo systemctl restart whizvoice.target
 ```
 
 7. Set up persistent journald logs
@@ -64,8 +76,9 @@ sudo systemctl restart systemd-journald
 Check the status
 
 ```bash
-sudo systemctl status whizvoice
-# Look for "Successfully connected to Redis for pub/sub" in logs
+systemctl status 'whizvoice@*'
+sudo journalctl -t whizvoice --since "10 minutes ago" --no-pager
+# Look for "Successfully connected to Redis for pub/sub" in logs (once per process)
 ```
 
 ## Running the Chatbot
@@ -121,9 +134,8 @@ websocat ws://REDACTED_SERVER_IP:8000/chat
 
 ### Production server
 
-```
-uvicorn app:app --host 0.0.0.0 --port 8000 --workers 4
-```
+Use `whizvoice.target` (see "Set up service"). Do not run one server with `--workers 4`: nginx could not
+keep a phone on the same worker, and tools waiting on the phone would be lost when it reconnects.
 
 ## Running Tests
 

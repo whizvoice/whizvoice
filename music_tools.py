@@ -9,6 +9,7 @@ import asyncio
 from typing import Optional, Dict, Any, Tuple
 from preferences import get_preference, set_preference
 from tool_payload_ids import tool_payload_chat_ids
+from device_send import send_tool_to_device
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -103,28 +104,28 @@ async def agent_play_youtube_music(query: str, content_type: Optional[str] = Non
         params: Dict[str, Any] = {"query": query}
         if content_type:
             params["content_type"] = content_type
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_play_youtube_music",
             "request_id": tool_request_id,
             "params": params,
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending YouTube Music play message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_play_youtube_music command for '{query}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending YouTube Music play message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_play_youtube_music")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_play_youtube_music command for '{query}'")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -134,7 +135,7 @@ async def agent_play_youtube_music(query: str, content_type: Optional[str] = Non
                 # Wait for tool result with timeout (15 seconds for searching and playing)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=15.0
+                    timeout=timeout
                 )
 
                 logger.info(f"YouTube Music play result for {tool_request_id}: {result}")
@@ -192,6 +193,7 @@ async def agent_queue_youtube_music(query: str, user_id: str = None, websocket =
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_queue_youtube_music",
@@ -200,22 +202,21 @@ async def agent_queue_youtube_music(query: str, user_id: str = None, websocket =
                 "query": query
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending YouTube Music queue message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_queue_youtube_music command for '{query}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending YouTube Music queue message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_queue_youtube_music")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_queue_youtube_music command for '{query}'")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -225,7 +226,7 @@ async def agent_queue_youtube_music(query: str, user_id: str = None, websocket =
                 # Wait for tool result with timeout (15 seconds for searching and queueing)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=15.0
+                    timeout=timeout
                 )
 
                 logger.info(f"YouTube Music queue result for {tool_request_id}: {result}")
@@ -282,6 +283,7 @@ async def agent_play_next_youtube_music(query: str, user_id: str = None, websock
                 "success": False
             }
 
+        timeout = 15.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_play_next_youtube_music",
@@ -290,21 +292,20 @@ async def agent_play_next_youtube_music(query: str, user_id: str = None, websock
                 "query": query
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending YouTube Music play-next message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_play_next_youtube_music command for '{query}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending YouTube Music play-next message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_play_next_youtube_music")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_play_next_youtube_music command for '{query}'")
 
         if tool_result_handler:
             logger.info(f"Waiting for YouTube Music play-next result from Android device (request_id: {tool_request_id})")
@@ -312,7 +313,7 @@ async def agent_play_next_youtube_music(query: str, user_id: str = None, websock
             try:
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=15.0
+                    timeout=timeout
                 )
 
                 logger.info(f"YouTube Music play-next result for {tool_request_id}: {result}")
@@ -368,28 +369,28 @@ async def agent_pause_youtube_music(user_id: str = None, websocket = None,
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 5.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_pause_youtube_music",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending YouTube Music pause message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_pause_youtube_music command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending YouTube Music pause message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_pause_youtube_music")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_pause_youtube_music command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -399,7 +400,7 @@ async def agent_pause_youtube_music(user_id: str = None, websocket = None,
                 # Wait for tool result with timeout (5 seconds should be enough for pause)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=5.0
+                    timeout=timeout
                 )
 
                 logger.info(f"YouTube Music pause result for {tool_request_id}: {result}")

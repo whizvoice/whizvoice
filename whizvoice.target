@@ -1,0 +1,6 @@
+[Unit]
+Description=WhizVoice (four single-worker processes)
+Wants=whizvoice@8000.service whizvoice@8001.service whizvoice@8002.service whizvoice@8003.service
+
+[Install]
+WantedBy=multi-user.target

@@ -9,6 +9,7 @@ import asyncio
 from typing import Optional, Dict, Any
 
 from tool_payload_ids import tool_payload_chat_ids
+from device_send import send_tool_to_device
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ async def agent_search_google_maps_location(address_keyword: str, user_id: str =
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 25.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_search_google_maps_location",
@@ -55,22 +57,21 @@ async def agent_search_google_maps_location(address_keyword: str, user_id: str =
                 "address": address_keyword
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending Google Maps search message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_search_google_maps_location command for '{address_keyword}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending Google Maps search message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_search_google_maps_location")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_search_google_maps_location command for '{address_keyword}'")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -80,7 +81,7 @@ async def agent_search_google_maps_location(address_keyword: str, user_id: str =
                 # Wait for tool result with timeout (15 seconds for search operations)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=25.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Google Maps search result for {tool_request_id}: {result}")
@@ -140,6 +141,7 @@ async def agent_search_google_maps_phrase(search_phrase: str, user_id: str = Non
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 25.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_search_google_maps_phrase",
@@ -148,22 +150,21 @@ async def agent_search_google_maps_phrase(search_phrase: str, user_id: str = Non
                 "search_phrase": search_phrase
             },
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending Google Maps phrase search message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_search_google_maps_phrase command for '{search_phrase}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending Google Maps phrase search message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_search_google_maps_phrase")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_search_google_maps_phrase command for '{search_phrase}'")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -173,7 +174,7 @@ async def agent_search_google_maps_phrase(search_phrase: str, user_id: str = Non
                 # Wait for tool result with timeout (15 seconds for search operations)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=25.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Google Maps phrase search result for {tool_request_id}: {result}")
@@ -231,28 +232,28 @@ async def agent_recenter_google_maps(user_id: str = None, websocket = None,
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 10.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_recenter_google_maps",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending Google Maps recenter message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_recenter_google_maps command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending Google Maps recenter message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_recenter_google_maps")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_recenter_google_maps command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -262,7 +263,7 @@ async def agent_recenter_google_maps(user_id: str = None, websocket = None,
                 # Wait for tool result with timeout (10 seconds for recenter operation)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=10.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Google Maps recenter result for {tool_request_id}: {result}")
@@ -334,28 +335,28 @@ async def agent_select_location_from_list(position: Optional[int] = None, fragme
         if fragment is not None:
             params["fragment"] = fragment
 
+        timeout = 25.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_select_location_from_list",
             "request_id": tool_request_id,
             "params": params,
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending location selection message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_select_location_from_list command: {selection_desc}")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending location selection message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_select_location_from_list")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_select_location_from_list command: {selection_desc}")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -365,7 +366,7 @@ async def agent_select_location_from_list(position: Optional[int] = None, fragme
                 # Wait for tool result with timeout (15 seconds for selection operations)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=25.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Location selection result for {tool_request_id}: {result}")
@@ -423,28 +424,28 @@ async def agent_fullscreen_google_maps(user_id: str = None, websocket = None,
             }
 
         # Create the WebSocket message for the Android app
+        timeout = 10.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_fullscreen_google_maps",
             "request_id": tool_request_id,
             "params": {},
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending Google Maps fullscreen message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_fullscreen_google_maps command")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending Google Maps fullscreen message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_fullscreen_google_maps")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_fullscreen_google_maps command")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -454,7 +455,7 @@ async def agent_fullscreen_google_maps(user_id: str = None, websocket = None,
                 # Wait for tool result with timeout (10 seconds for fullscreen operation)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=10.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Google Maps fullscreen result for {tool_request_id}: {result}")
@@ -537,28 +538,28 @@ async def agent_get_google_maps_directions(mode: Optional[str] = None,
         if fragment is not None:
             params["fragment"] = fragment
 
+        timeout = 40.0
         tool_execution_message = {
             "type": "tool_execution",
             "tool": "agent_get_google_maps_directions",
             "request_id": tool_request_id,
             "params": params,
             "conversation_id": conversation_id,
+            "budget_ms": int(timeout * 1000),
             **tool_payload_chat_ids(conversation_id),
         }
 
         # Send to Android app via WebSocket
-        try:
-            message_json = json.dumps(tool_execution_message)
-            logger.debug(f"Sending Google Maps directions message to Android: {tool_execution_message}")
-            await websocket.send_text(message_json)
-            logger.info(f"Successfully sent agent_get_google_maps_directions command with mode '{mode}'")
-        except Exception as e:
-            logger.error(f"Failed to send WebSocket message: {str(e)}")
+        logger.debug(f"Sending Google Maps directions message to Android: {tool_execution_message}")
+        send_error = await send_tool_to_device(websocket, tool_execution_message, "agent_get_google_maps_directions")
+        if send_error:
+            logger.error(f"Failed to send WebSocket message: {send_error}")
             return {
                 "status": "error",
-                "error": f"Failed to send command to device: {str(e)}",
+                "error": f"Failed to send command to device: {send_error}",
                 "success": False
             }
+        logger.info(f"Successfully sent agent_get_google_maps_directions command with mode '{mode}'")
 
         # If we have a tool_result_handler, wait for the result
         if tool_result_handler:
@@ -568,7 +569,7 @@ async def agent_get_google_maps_directions(mode: Optional[str] = None,
                 # Wait for tool result with timeout (25 seconds for directions operations)
                 result = await tool_result_handler.wait_for_tool_result(
                     request_id=tool_request_id,
-                    timeout=40.0
+                    timeout=timeout
                 )
 
                 logger.info(f"Google Maps directions result for {tool_request_id}: {result}")
